@@ -156,7 +156,6 @@ fn main() -> Result<()> {
             show(&engine.open(&name, &target)?);
         }
         Command::Close => {
-            eprintln!("Stop active writers before closing the workspace.");
             show(&engine.close(&std::env::current_dir()?)?);
         }
         Command::Ls { tree, json } => {

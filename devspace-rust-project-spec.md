@@ -186,7 +186,7 @@ Only one location per instance and one instance per location are allowed initial
 
 ### Close
 
-1. Resolve the instance from its registered working directory; reject unknown or replaced directories. The explicit close command authorizes saving and clearing the workspace. Remind the user to stop active builds and other processes that may be writing.
+1. Resolve the instance from its registered working directory; reject unknown or replaced directories. The explicit close command authorizes saving and clearing the workspace. Support closing from an editor's integrated terminal while the editor and terminal remain open. Capture the saved files on disk and report concurrent changes detected during snapshotting or cleanup.
 2. Stop infrastructure started by this session. If teardown fails, preserve the working directory and report the error.
 3. Scan and calculate the new delta, writing blobs and metadata to staging. Check paths and supported file types.
 4. Validate the snapshot, flush durable data and atomically publish the new generation. Record the session result and pending cleanup before removing any working files.

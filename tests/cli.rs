@@ -2,7 +2,7 @@ use std::{
     fs,
     os::unix::{
         ffi::OsStrExt,
-        fs::{PermissionsExt, symlink},
+        fs::{MetadataExt, PermissionsExt, symlink},
     },
     path::Path,
     process::{Command, Output},
@@ -30,6 +30,53 @@ fn ok(data: &Path, cwd: &Path, args: &[&str]) -> Output {
 fn fail(data: &Path, cwd: &Path, args: &[&str]) {
     let out = run(data, cwd, args);
     assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
+}
+
+#[test]
+fn close_and_reopen_from_same_integrated_terminal() {
+    let temp = TempDir::new().unwrap();
+    let work = temp.path().join("workbench");
+    fs::create_dir(&work).unwrap();
+    let inode = fs::metadata(&work).unwrap().ino();
+
+    let out = Command::new("sh")
+        .env("TERM_PROGRAM", "vscode")
+        .env("DEVSPACE_DATA_DIR", temp.path().join("data"))
+        .env("DEVSPACE_BIN", env!("CARGO_BIN_EXE_devspace"))
+        .current_dir(&work)
+        .args([
+            "-eu",
+            "-c",
+            r#"
+            original_directory=$(pwd -P)
+            "$DEVSPACE_BIN" create editor:project --open
+            printf 'saved changes\n' > note.txt
+            exec 3<note.txt
+            "$DEVSPACE_BIN" close
+            test "$(pwd -P)" = "$original_directory"
+            test ! -e note.txt
+            test "$(cat <&3)" = 'saved changes'
+            "$DEVSPACE_BIN" open editor:project
+            test "$(cat note.txt)" = 'saved changes'
+            "$DEVSPACE_BIN" close
+            test "$(pwd -P)" = "$original_directory"
+            "#,
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::metadata(&work).unwrap().ino(), inode);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
 }
 
 #[test]

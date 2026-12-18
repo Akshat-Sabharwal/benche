@@ -29,7 +29,7 @@ cd ~/workbench
 devspace create systems:storage:kv-store --template rust --open
 ```
 
-Work normally, including with Git, then close the box. Stop active writers before closing.
+Work normally, including with Git, then close the box. You can keep VS Code open and run these commands directly from its integrated terminal. Save your editor changes before closing. Devspace preserves the working directory itself, so the same terminal can open the next box.
 
 ```sh
 cargo run
