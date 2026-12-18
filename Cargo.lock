@@ -170,7 +170,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "devbox"
+name = "devspace"
 version = "0.1.0"
 dependencies = [
  "anyhow",

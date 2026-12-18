@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use tempfile::TempDir;
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> String {
-    let o = Command::new(env!("CARGO_BIN_EXE_devbox"))
+    let o = Command::new(env!("CARGO_BIN_EXE_devspace"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -32,7 +32,7 @@ fn state(data: &Path, id: &str) -> Value {
     read(&data.join("registry.json"))["sessions"][id]["phase"].clone()
 }
 fn fail(data: &Path, cwd: &Path, args: &[&str]) -> String {
-    let o = Command::new(env!("CARGO_BIN_EXE_devbox"))
+    let o = Command::new(env!("CARGO_BIN_EXE_devspace"))
         .arg("--data-dir")
         .arg(data)
         .args(args)

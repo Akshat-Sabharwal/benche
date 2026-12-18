@@ -21,17 +21,18 @@ pub struct Engine {
 impl Engine {
     pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
         let root = data_dir
-            .or_else(|| std::env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from))
+            .or_else(|| std::env::var_os("DEVSPACE_DATA_DIR").map(PathBuf::from))
             .or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
                     .map(PathBuf::from)
                     .filter(|path| path.is_absolute())
-                    .map(|path| path.join("devbox"))
+                    .map(|path| path.join("devspace"))
             })
             .or_else(|| {
-                std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".local/share/devbox"))
+                std::env::var_os("HOME")
+                    .map(|path| PathBuf::from(path).join(".local/share/devspace"))
             })
-            .context("set DEVBOX_DATA_DIR or HOME")?;
+            .context("set DEVSPACE_DATA_DIR or HOME")?;
         ensure!(
             !root.as_os_str().is_empty(),
             "data directory must be nonempty"
@@ -223,7 +224,7 @@ impl Engine {
         let directory = fs::canonicalize(directory)?;
         ensure!(
             !directory.starts_with(&self.root) && !self.root.starts_with(&directory),
-            "template directory overlaps Devbox storage"
+            "template directory overlaps Devspace storage"
         );
         let exclusions = normalize_exclusions(exclusions)?;
         let baseline = tree::scan(&directory)?;
@@ -407,7 +408,7 @@ impl Engine {
         );
         ensure!(
             !target.starts_with(&self.root) && !self.root.starts_with(&target),
-            "target overlaps Devbox storage"
+            "target overlaps Devspace storage"
         );
         ensure!(
             fs::read_dir(&target)?.next().is_none(),
@@ -531,7 +532,7 @@ impl Engine {
         self.check_session(&session)?;
         ensure!(
             matches!(session.phase, Phase::Open | Phase::Saving),
-            "operation pending; run devbox recover"
+            "operation pending; run devspace recover"
         );
         registry
             .sessions

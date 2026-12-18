@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use devbox::{Engine, InstanceInfo};
+use devspace::{Engine, InstanceInfo};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "devbox", about = "Manage local development workspaces")]
+#[command(name = "devspace", about = "Manage local development workspaces")]
 struct Cli {
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,

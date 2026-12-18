@@ -1,18 +1,18 @@
-# Devbox — Rust Project Specification
+# Devspace — Rust Project Specification
 
 ## Product
 
-Devbox is a lightweight, local-first development workspace manager. It lets developers materialize a project into an empty working directory, develop normally, then close the project to reclaim the directory while preserving their work.
+Devspace is a lightweight, local-first development workspace manager. It lets developers materialize a project into an empty working directory, develop normally, then close the project to reclaim the directory while preserving their work.
 
 The primary use case is maintaining dozens of small learning projects and experiments without cluttering the filesystem with dormant project directories or repeatedly storing identical boilerplate.
 
 A workspace is called a **box** or **instance**. A **template** is its reusable, immutable starting point. An instance persists its differences from that template rather than another complete project directory.
 
-Devbox is a developer convenience tool, not a container runtime, virtual machine, Git replacement, IDE, or security sandbox.
+Devspace is a developer convenience tool, not a container runtime, virtual machine, Git replacement, IDE, or security sandbox.
 
 ### Deliverables
 
-- One Rust executable, `devbox`, containing the workspace engine, CLI and graphical terminal interface.
+- One Rust executable, `devspace`, containing the workspace engine, CLI and graphical terminal interface.
 - Local delta-based storage and a small persistent registry.
 - Optional Docker Compose integration.
 - Linux-first support; no daemon, mandatory Docker installation, database server, elevated privileges, or custom filesystem.
@@ -27,34 +27,34 @@ A developer can use the same empty directory repeatedly:
 mkdir ~/workbench
 cd ~/workbench
 
-devbox create backend:architecture:di --template express-ts
-devbox open backend:architecture:di
+devspace create backend:architecture:di --template express-ts
+devspace open backend:architecture:di
 
 # Edit files, run tests, install packages, commit to Git.
 
-devbox close
+devspace close
 # ~/workbench is empty again.
 
-devbox open systems:storage:kv-store
+devspace open systems:storage:kv-store
 ```
 
-A box can be opened from a different empty directory later. The files seen by the editor and compiler are real, ordinary files, not a custom mount or virtual editor view. Users can initialize repositories, use branches, commit, and run normal Git commands without Devbox modifying their Git history.
+A box can be opened from a different empty directory later. The files seen by the editor and compiler are real, ordinary files, not a custom mount or virtual editor view. Users can initialize repositories, use branches, commit, and run normal Git commands without Devspace modifying their Git history.
 
 To create a temporary experiment:
 
 ```sh
-devbox create scratch:parser --template go --incognito
+devspace create scratch:parser --template go --incognito
 # Creates and opens the temporary instance.
-devbox close
+devspace close
 # Discards its files and removes the instance.
 ```
 
 To work with supporting infrastructure:
 
 ```sh
-devbox open backend:api --up
+devspace open backend:api --up
 # Materializes the files, then starts the associated Compose project.
-devbox close
+devspace close
 # Stops/removes managed containers and networks, saves files, empties CWD.
 ```
 
@@ -80,7 +80,7 @@ Every instance receives a stable random ID independent of its display name. Name
 
 ```mermaid
 flowchart TD
-    CLI[CLI] --> E[Devbox engine]
+    CLI[CLI] --> E[Devspace engine]
     TUI[TUI] --> E
     E --> R[JSON registry]
     E --> S[Template and delta storage]
@@ -96,10 +96,10 @@ Use ordinary synchronous filesystem operations; the TUI may execute longer opera
 
 ## Persistent storage
 
-Use a configurable data directory, defaulting on Linux to `$XDG_DATA_HOME/devbox` or `~/.local/share/devbox`.
+Use a configurable data directory, defaulting on Linux to `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace`.
 
 ```text
-devbox/
+devspace/
   registry.json
   templates/
     <template-id>/
@@ -122,7 +122,7 @@ This is an illustrative layout, not a public API. All IDs, manifests and JSON fo
 
 A template is a complete baseline tree, imported once from an existing directory. It may include initialized boilerplate, dependency files, dependencies themselves, or a Compose file. An empty template is available for projects starting from scratch.
 
-For Node templates, record pnpm as the default package manager, respecting explicit configuration and existing package manager declarations or lockfiles. The Devbox package declares pnpm as a template tooling dependency.
+For Node templates, record pnpm as the default package manager, respecting explicit configuration and existing package manager declarations or lockfiles. The Devspace package declares pnpm as a template tooling dependency.
 
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
@@ -164,7 +164,7 @@ This removes duplicated *persistent* boilerplate across closed instances. Open i
 
 ### File fidelity and exclusions
 
-Preserve source files, hidden files, binary data, empty directories, supported Unix permission bits, and symlink targets. Preserve ordinary self-contained user `.git/` directories as project data; Devbox never stages or commits changes into the user's repository. Git's ignore rules are not Devbox's storage rules.
+Preserve source files, hidden files, binary data, empty directories, supported Unix permission bits, and symlink targets. Preserve ordinary self-contained user `.git/` directories as project data; Devspace never stages or commits changes into the user's repository. Git's ignore rules are not Devspace's storage rules.
 
 Do not automatically discard dependencies, environment files, or ignored files. Provide an explicit per-instance/template exclusion policy for reconstructable content (e.g. `node_modules/`, `target/`, caches), with clear disclosure that excluded files will not be saved and will be absent on reopen, even if present in the baseline. Changes to exclusions must be explicit; do not silently reinterpret previously saved data.
 
@@ -177,7 +177,7 @@ An instance has two normal states: **closed** (a durable baseline plus delta), a
 ### Open
 
 1. Resolve the instance and exact template revision.
-2. Verify the target is genuinely empty, including hidden files, and not already assigned to an instance. Reject unsafe targets and anything inside Devbox's data store.
+2. Verify the target is genuinely empty, including hidden files, and not already assigned to an instance. Reject unsafe targets and anything inside Devspace's data store.
 3. Acquire an operation lock and durably register the opening session, canonical target path and directory identity.
 4. Materialize and verify the template plus saved delta. Record progress so a partial open is recoverable.
 5. Mark open; when requested, start Compose. A Compose startup failure leaves the project open, reports the failure and retains sufficient information to clean up any partially started infrastructure.
@@ -215,7 +215,7 @@ Compose manages optional per-box supporting services (databases, caches, brokers
 - Track the session's actual Compose configuration and project identity for teardown, even if its Compose file changes or is deleted later. Persist any required resolved startup configuration privately; do not expose interpolated secret values in logs.
 - Normal close removes managed containers and networks, retains named volumes by default, and waits for teardown before removing bind-mounted project files.
 - Closing an incognito instance additionally removes only its owned project volumes. External volumes, external networks, shared images and user-managed resources are never automatically deleted. Restrict or clearly flag explicitly shared resources and fixed container names.
-- Volume survival does not guarantee that host bind mounts outside the workspace are captured. Devbox does not snapshot Docker volume contents.
+- Volume survival does not guarantee that host bind mounts outside the workspace are captured. Devspace does not snapshot Docker volume contents.
 - On-demand inspection shows declared services, image references (or local build definitions), ports, dependencies, volumes, networks and live state when available. Distinguish declared/pulled/running states; do not claim a dynamic image is present based on its Compose declaration alone.
 
 Do not implement container management, image builds or networking internally. Delegate to Compose. Do not start containers merely for viewing an instance in the TUI.
@@ -223,18 +223,18 @@ Do not implement container management, image builds or networking internally. De
 ## CLI contract
 
 ```text
-devbox create <name> [--template <template>] [--open] [--up] [--incognito] [--exclude <path>]...
-devbox open <name> [--up] [--path <empty-dir>]
-devbox close
-devbox ls [--tree] [--json]
-devbox inspect <name> [--json]
-devbox rename <name> <new-name>
-devbox rm <name> [--yes] [--volumes]
-devbox recover
-devbox template add <name> <directory> [--exclude <path>]... [--package-manager <name>]
-devbox template ls
-devbox template rm <name-or-revision>
-devbox tui
+devspace create <name> [--template <template>] [--open] [--up] [--incognito] [--exclude <path>]...
+devspace open <name> [--up] [--path <empty-dir>]
+devspace close
+devspace ls [--tree] [--json]
+devspace inspect <name> [--json]
+devspace rename <name> <new-name>
+devspace rm <name> [--yes] [--volumes]
+devspace recover
+devspace template add <name> <directory> [--exclude <path>]... [--package-manager <name>]
+devspace template ls
+devspace template rm <name-or-revision>
+devspace tui
 ```
 
 Semantics:

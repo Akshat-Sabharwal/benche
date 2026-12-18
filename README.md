@@ -1,4 +1,4 @@
-# Devbox
+# Devspace
 
 A local, Linux-first development workspace manager. The first milestone provides the Rust workspace engine and CLI.
 
@@ -9,16 +9,16 @@ cargo build --release
 cargo install --path .
 ```
 
-Run `devbox --help` to see the available commands. The executable is also available at `target/release/devbox` after building.
+Run `devspace --help` to see the available commands. The executable is also available at `target/release/devspace` after building.
 
-Devbox stores its state in `$XDG_DATA_HOME/devbox` or `~/.local/share/devbox`. Set `DEVBOX_DATA_DIR` or pass `--data-dir <directory>` to use a separate store.
+Devspace stores its state in `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace`. Set `DEVSPACE_DATA_DIR` or pass `--data-dir <directory>` to use a separate store.
 
 ## Everyday workflow
 
 Import a reusable project tree and optionally exclude reconstructable content.
 
 ```sh
-devbox template add rust ~/templates/rust-project --exclude target
+devspace template add rust ~/templates/rust-project --exclude target
 ```
 
 Create and open an instance in an empty working directory.
@@ -26,20 +26,20 @@ Create and open an instance in an empty working directory.
 ```sh
 mkdir -p ~/workbench
 cd ~/workbench
-devbox create systems:storage:kv-store --template rust --open
+devspace create systems:storage:kv-store --template rust --open
 ```
 
 Work normally, including with Git, then close the box. Stop active writers before closing.
 
 ```sh
 cargo run
-devbox close
+devspace close
 ```
 
 Your saved workspace can be reopened in any empty directory.
 
 ```sh
-devbox open systems:storage:kv-store --path ~/workbench
+devspace open systems:storage:kv-store --path ~/workbench
 ```
 
 Every close compares against the previous committed instance state. The latest effective manifest references template files and content-addressed instance blobs, preserving accumulated edits and deletions. Delta computation happens internally.
@@ -47,35 +47,35 @@ Every close compares against the previous committed instance state. The latest e
 ## Templates
 
 ```sh
-devbox template ls
-devbox template add rust ~/templates/rust-project
-devbox create experiments:parser --template rust@1
-devbox template rm rust@1
+devspace template ls
+devspace template add rust ~/templates/rust-project
+devspace create experiments:parser --template rust@1
+devspace template rm rust@1
 ```
 
 Importing a template name again creates a new immutable revision. Existing instances retain their original revision. A revision referenced by an instance cannot be removed. The default template is `empty`.
 
-For Node templates, Devbox records pnpm as the default package manager, respects an existing `packageManager` declaration or lockfile, and accepts an explicit override.
+For Node templates, Devspace records pnpm as the default package manager, respects an existing `packageManager` declaration or lockfile, and accepts an explicit override.
 
 ```sh
-devbox template add node ~/templates/node-project --exclude node_modules
-devbox template add node-npm ~/templates/node-project --package-manager npm
+devspace template add node ~/templates/node-project --exclude node_modules
+devspace template add node-npm ~/templates/node-project --package-manager npm
 ```
 
-The package manager preference appears in template listings and instance inspection. Devbox preserves the imported project files and package-manager configuration. The repository declares pnpm as a dependency for template tooling, and dependency installation in a workspace is an ordinary developer operation.
+The package manager preference appears in template listings and instance inspection. Devspace preserves the imported project files and package-manager configuration. The repository declares pnpm as a dependency for template tooling, and dependency installation in a workspace is an ordinary developer operation.
 
 Exclusions apply to both the baseline and future sessions. Excluded entries are discarded on close and omitted on reopen. A bare name such as `node_modules` matches at any depth, while a relative path such as `frontend/dist` matches that path and its descendants. Repeat `--exclude` to specify several paths.
 
 ## Instance management
 
 ```sh
-devbox ls
-devbox ls --tree
-devbox ls --json
-devbox inspect systems:storage:kv-store
-devbox inspect systems:storage:kv-store --json
-devbox rename systems:storage:kv-store systems:storage:kv
-devbox rm systems:storage:kv --yes
+devspace ls
+devspace ls --tree
+devspace ls --json
+devspace inspect systems:storage:kv-store
+devspace inspect systems:storage:kv-store --json
+devspace rename systems:storage:kv-store systems:storage:kv
+devspace rm systems:storage:kv --yes
 ```
 
 Remove only closed instances. The `rm` command asks for confirmation by default.
@@ -84,8 +84,8 @@ Remove only closed instances. The `rm` command asks for confirmation by default.
 
 ```sh
 cd ~/workbench
-devbox create scratch:parser --template rust --incognito
-devbox close
+devspace create scratch:parser --template rust --incognito
+devspace close
 ```
 
 Incognito creation opens the box immediately. Closing discards the working files and instance records. An incognito box is disposable workspace storage.
@@ -93,9 +93,9 @@ Incognito creation opens the box immediately. Closing discards the working files
 ## Recovery
 
 ```sh
-devbox recover
+devspace recover
 ```
 
-An interrupted open or close leaves a persistent operation record. Recovery can restore a committed snapshot in an empty target, restart a close that was interrupted before publication, or complete verified cleanup. When files changed after snapshotting or opening was interrupted partway through, Devbox preserves those files and reports the pending recovery.
+An interrupted open or close leaves a persistent operation record. Recovery can restore a committed snapshot in an empty target, restart a close that was interrupted before publication, or complete verified cleanup. When files changed after snapshotting or opening was interrupted partway through, Devspace preserves those files and reports the pending recovery.
 
 The current milestone supports normal filesystem workspaces. Docker Compose integration and the TUI are deferred.

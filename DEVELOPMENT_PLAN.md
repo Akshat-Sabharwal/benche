@@ -1,8 +1,8 @@
-# Devbox development plan
+# Devspace development plan
 
 ## Architecture
 
-Use one Cargo package with a reusable library and the `devbox` executable. The library owns the workspace lifecycle and persistent state. The CLI and TUI are two entry points into the same engine.
+Use one Cargo package with a reusable library and the `devspace` executable. The library owns the workspace lifecycle and persistent state. The CLI and TUI are two entry points into the same engine.
 
 ```mermaid
 flowchart TD
@@ -68,4 +68,4 @@ Add the optional Compose adapter in a future milestone, after the core CLI is va
 - Run formatting, linting and relevant tests before committing implementation changes. Keep the main branch in a working state.
 - Preserve user project Git repositories as ordinary workspace data.
 
-The v1 scope and acceptance criteria remain those of [the project specification](devbox-rust-project-spec.md).
+The v1 scope and acceptance criteria remain those of [the project specification](devspace-rust-project-spec.md).
