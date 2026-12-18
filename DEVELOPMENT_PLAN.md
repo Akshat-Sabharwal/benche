@@ -40,15 +40,9 @@ Establish safe lifecycle transitions from the first implementation. Record sessi
 
 Extend the engine to cover deletion markers, file type changes, binary and hidden files, empty directories, symlinks, Unix permissions, self-contained Git repositories and explicit exclusions. Enforce path and mount safety, reject unsupported entries and complete recovery for interrupted opens, snapshot publication and cleanup. Keep previous generations available until publication succeeds.
 
-Complete the CLI contract, including template revision management, namespace listing, rename, inspection, removal, incognito sessions and recovery. Use stable IDs and exact template references throughout.
+Complete the CLI contract, including template revision management, namespace listing, rename, inspection, removal, incognito sessions and recovery. Use stable IDs and exact template references throughout. Record pnpm as the default package manager for Node templates, with explicit overrides.
 
 **Milestone outcome:** The filesystem-only CLI meets its acceptance criteria, including concurrent access rejection, failed snapshot safety and recovery after simulated interruptions.
-
-### Deferred. Docker Compose integration
-
-Add an optional adapter around the Compose CLI. Derive project identity from the stable instance ID, persist the actual startup configuration privately, and integrate infrastructure lifecycle with open and close. Provide declared and live infrastructure inspection, preserve named volumes on normal close and support confirmed removal of owned volumes and incognito resources.
-
-**Milestone outcome:** Compose-backed boxes can be opened, inspected and closed safely, and ordinary workspace operations work independently of Docker availability.
 
 ### 3. Terminal interface
 
@@ -61,6 +55,10 @@ Begin after the core CLI has been validated with the user. Build the Ratatui das
 Run the full acceptance suite against isolated temporary data stores and working directories, including real Git repositories and optional Compose integration tests. Measure startup, materialization and close times, and persistent space savings across representative Go and Node/TypeScript projects. Resolve issues found through daily use before considering further optimization.
 
 **Milestone outcome:** A single Linux-first executable whose supported workflows, recovery behavior and storage efficiency have been verified.
+
+### Deferred. Docker Compose integration
+
+Add the optional Compose adapter in a future milestone, after the core CLI is validated.
 
 ## Engineering and Git workflow
 

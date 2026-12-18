@@ -122,6 +122,8 @@ This is an illustrative layout, not a public API. All IDs, manifests and JSON fo
 
 A template is a complete baseline tree, imported once from an existing directory. It may include initialized boilerplate, dependency files, dependencies themselves, or a Compose file. An empty template is available for projects starting from scratch.
 
+For Node templates, record pnpm as the default package manager, respecting explicit configuration and existing package manager declarations or lockfiles. The Devbox package declares pnpm as a template tooling dependency.
+
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
 ### Delta snapshots
@@ -221,7 +223,7 @@ Do not implement container management, image builds or networking internally. De
 ## CLI contract
 
 ```text
-devbox create <name> [--template <template>] [--open] [--up] [--incognito]
+devbox create <name> [--template <template>] [--open] [--up] [--incognito] [--exclude <path>]...
 devbox open <name> [--up] [--path <empty-dir>]
 devbox close
 devbox ls [--tree] [--json]
@@ -229,7 +231,7 @@ devbox inspect <name> [--json]
 devbox rename <name> <new-name>
 devbox rm <name> [--yes] [--volumes]
 devbox recover
-devbox template add <name> <directory>
+devbox template add <name> <directory> [--exclude <path>]... [--package-manager <name>]
 devbox template ls
 devbox template rm <name-or-revision>
 devbox tui

@@ -1,0 +1,8 @@
+{
+  "name": "devbox",
+  "private": true,
+  "packageManager": "pnpm@12.18.0",
+  "dependencies": {
+    "pnpm": "12.18.0"
+  }
+}
