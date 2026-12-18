@@ -7,7 +7,7 @@ use fs2::FileExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -19,8 +19,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
-        let root = data_dir
+    fn data_directory(data_dir: Option<PathBuf>) -> Result<PathBuf> {
+        data_dir
             .or_else(|| std::env::var_os("DEVSPACE_DATA_DIR").map(PathBuf::from))
             .or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
@@ -32,7 +32,37 @@ impl Engine {
                 std::env::var_os("HOME")
                     .map(|path| PathBuf::from(path).join(".local/share/devspace"))
             })
-            .context("set DEVSPACE_DATA_DIR or HOME")?;
+            .context("set DEVSPACE_DATA_DIR or HOME")
+    }
+
+    /// Read names from the committed registry for shell completion, without
+    /// creating a store, acquiring the workspace lock or scanning any workspace.
+    pub fn completion_names(data_dir: Option<PathBuf>) -> Result<(Vec<String>, Vec<String>)> {
+        let engine = Self {
+            root: Self::data_directory(data_dir)?,
+        };
+        let registry = if engine.registry_path().exists() {
+            engine.registry()?
+        } else {
+            Registry::default()
+        };
+        let mut templates = BTreeSet::from(["empty".to_owned()]);
+        for template in registry
+            .templates
+            .iter()
+            .filter(|info| info.owner.is_none())
+        {
+            templates.insert(template.name.clone());
+            templates.insert(format!("{}@{}", template.name, template.revision));
+        }
+        Ok((
+            registry.instances.into_keys().collect(),
+            templates.into_iter().collect(),
+        ))
+    }
+
+    pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
+        let root = Self::data_directory(data_dir)?;
         ensure!(
             !root.as_os_str().is_empty(),
             "data directory must be nonempty"
@@ -183,7 +213,10 @@ impl Engine {
             revision: 1,
             logical_size: 0,
             exclusions: vec![],
+            inclusions: vec![],
             package_manager: None,
+            description: None,
+            template_config: false,
             owner: None,
         }
     }
@@ -238,7 +271,7 @@ impl Engine {
             !directory.starts_with(&self.root) && !self.root.starts_with(&directory),
             "template directory overlaps Devspace storage"
         );
-        let exclusions = normalize_exclusions(exclusions)?;
+        let exclusions = normalize_paths(exclusions)?;
         let revision = registry
             .templates
             .iter()
@@ -256,7 +289,10 @@ impl Engine {
                 revision,
                 logical_size: 0,
                 exclusions,
+                inclusions: vec![],
                 package_manager,
+                description: None,
+                template_config: true,
                 owner: None,
             },
         )?;
@@ -270,7 +306,25 @@ impl Engine {
     fn capture_template(&self, directory: &Path, mut info: TemplateInfo) -> Result<TemplateInfo> {
         let identity = tree::identity(directory)?;
         let baseline = tree::scan(directory)?;
-        let entries = filtered(&baseline, &info.exclusions);
+        if info.template_config {
+            let config = read_template_config(directory, &baseline)?;
+            info.exclusions = normalize_paths(
+                config
+                    .exclusions
+                    .into_iter()
+                    .chain(info.exclusions)
+                    .collect(),
+            )?;
+            info.inclusions = normalize_paths(config.inclusions)?;
+            info.description = config.description;
+            info.package_manager = info.package_manager.take().or(config.package_manager);
+        }
+        let entries = filtered(
+            &baseline,
+            &info.exclusions,
+            &info.inclusions,
+            info.template_config,
+        );
         info.logical_size = logical_size(&entries);
         info.package_manager =
             detect_package_manager(directory, &entries, info.package_manager.take())?;
@@ -312,6 +366,23 @@ impl Engine {
                 info: info.clone(),
             },
         )?;
+        if info.template_config {
+            let config = TemplateConfig {
+                version: VERSION,
+                description: info.description.clone(),
+                package_manager: info.package_manager.clone(),
+                exclusions: info.exclusions.clone(),
+                inclusions: info.inclusions.clone(),
+            };
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(temp.path().join(TEMPLATE_CONFIG))?;
+            serde_yaml_ng::to_writer(&mut file, &config)?;
+            file.sync_all()?;
+            sync_dir(temp.path())?;
+        }
         fs::rename(temp.path(), self.template_dir(&info.id))?;
         sync_dir(&self.root.join("templates"))?;
         Ok(info)
@@ -396,8 +467,11 @@ impl Engine {
                     id: id(),
                     revision: 1,
                     logical_size: 0,
-                    exclusions: normalize_exclusions(exclusions.clone())?,
+                    exclusions: normalize_paths(exclusions.clone())?,
+                    inclusions: vec![],
                     package_manager: None,
+                    description: None,
+                    template_config: false,
                     owner: Some(instance_id.clone()),
                 },
             )?;
@@ -408,7 +482,7 @@ impl Engine {
         } else {
             Self::resolve_template(&registry, template.unwrap_or("empty"))?
         };
-        let exclusions = normalize_exclusions(
+        let exclusions = normalize_paths(
             template
                 .exclusions
                 .iter()
@@ -423,6 +497,8 @@ impl Engine {
             template_name: template.name,
             template_revision: template.revision,
             exclusions,
+            inclusions: template.inclusions,
+            template_config: template.template_config,
             generation: id(),
             incognito,
         };
@@ -430,6 +506,8 @@ impl Engine {
         let effective = filtered(
             &self.template_manifest(&instance.template_id)?,
             &instance.exclusions,
+            &instance.inclusions,
+            instance.template_config,
         );
         self.save_generation(
             &instance,
@@ -644,7 +722,12 @@ impl Engine {
         actual: &Manifest,
     ) -> Result<String> {
         let previous = self.generation(instance)?;
-        let effective = filtered(actual, &instance.exclusions);
+        let effective = filtered(
+            actual,
+            &instance.exclusions,
+            &instance.inclusions,
+            instance.template_config,
+        );
         let baseline = self.template_manifest(&instance.template_id)?;
         let blobs = self.blobs(&instance.id);
         let staging = tempfile::Builder::new()
@@ -753,7 +836,13 @@ impl Engine {
     fn validate_snapshot(&self, instance: &Instance, expected: &Manifest) -> Result<()> {
         let committed = self.generation(instance)?;
         ensure!(
-            committed.effective == filtered(expected, &instance.exclusions),
+            committed.effective
+                == filtered(
+                    expected,
+                    &instance.exclusions,
+                    &instance.inclusions,
+                    instance.template_config
+                ),
             "snapshot does not match the session; working files preserved"
         );
         let baseline = self.template_manifest(&instance.template_id)?;
@@ -803,10 +892,10 @@ impl Engine {
                 .map(|(name, _)| name.clone())
                 .context("missing instance name")?;
             let instance = self.instance(&id)?;
-            let result = (|| -> Result<()> {
+            let result = (|| -> Result<&'static str> {
                 self.check_session(&session)?;
-                match &session.phase {
-                    Phase::Open => return Ok(()),
+                let action = match &session.phase {
+                    Phase::Open => return Ok("already open"),
                     Phase::Opening => {
                         let actual = tree::scan(&session.target)?;
                         let manifest = self.generation(&instance)?.effective;
@@ -823,6 +912,7 @@ impl Engine {
                             .context("missing session")?
                             .phase = Phase::Open;
                         self.save_registry(&registry)?;
+                        "workspace restored and ready to use"
                     }
                     Phase::Saving => {
                         registry
@@ -832,6 +922,7 @@ impl Engine {
                             .phase = Phase::Open;
                         self.save_registry(&registry)?;
                         self.cleanup_generations(&instance)?;
+                        "working files preserved; run devspace close again to save them"
                     }
                     Phase::Ready { expected, .. } => {
                         if tree::scan(&session.target)? != *expected {
@@ -843,19 +934,30 @@ impl Engine {
                                 .phase = Phase::Open;
                             self.save_registry(&registry)?;
                             self.cleanup_generations(&instance)?;
+                            "newer working files preserved; run devspace close again to save them"
                         } else {
                             self.finish_close(&mut registry, &name, &instance, true)?;
+                            if instance.incognito {
+                                "temporary workspace discarded"
+                            } else {
+                                "snapshot published and workspace closed"
+                            }
                         }
                     }
                     Phase::Cleaning { .. } => {
                         self.finish_close(&mut registry, &name, &instance, true)?;
+                        if instance.incognito {
+                            "temporary workspace discarded"
+                        } else {
+                            "verified cleanup completed; workspace closed"
+                        }
                     }
-                }
-                Ok(())
+                };
+                Ok(action)
             })();
             if !matches!(session.phase, Phase::Open) {
                 match result {
-                    Ok(()) => messages.push(format!("Recovered {name}")),
+                    Ok(action) => messages.push(format!("{name}: {action}")),
                     Err(error) => {
                         incomplete = true;
                         messages.push(format!("{name}: recovery still required: {error:#}"))
@@ -917,6 +1019,8 @@ impl Engine {
                 logical_size(&filtered(
                     &tree::scan(&session.target)?,
                     &instance.exclusions,
+                    &instance.inclusions,
+                    instance.template_config,
                 ))
             } else {
                 logical_size(&generation.effective)
@@ -935,8 +1039,10 @@ impl Engine {
                 .sum(),
             incognito: instance.incognito,
             exclusions: instance.exclusions.clone(),
+            inclusions: instance.inclusions.clone(),
             package_manager: template.and_then(|template| template.package_manager.clone()),
             adopted_baseline: template.is_some_and(|template| template.owner.is_some()),
+            template_config_excluded: instance.template_config,
         })
     }
     pub fn list(&self) -> Result<Vec<InstanceInfo>> {
@@ -1033,32 +1139,85 @@ fn validate_name(name: &str) -> Result<()> {
     );
     Ok(())
 }
-fn normalize_exclusions(exclusions: Vec<String>) -> Result<Vec<String>> {
+fn normalize_paths(paths: Vec<String>) -> Result<Vec<String>> {
     let mut result = BTreeSet::new();
-    for exclusion in exclusions {
-        let exclusion = exclusion.trim_end_matches('/');
-        tree::valid_relative(exclusion)?;
-        result.insert(exclusion.to_owned());
+    for path in paths {
+        let path = path.trim_end_matches('/');
+        tree::valid_relative(path)?;
+        result.insert(path.to_owned());
     }
     Ok(result.into_iter().collect())
 }
-fn filtered(manifest: &Manifest, exclusions: &[String]) -> Manifest {
-    manifest
-        .iter()
-        .filter(|(path, _)| {
-            !exclusions.iter().any(|exclusion| {
-                if exclusion.contains('/') {
-                    *path == exclusion
-                        || path
-                            .strip_prefix(exclusion)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                } else {
-                    path.split('/').any(|part| part == exclusion)
-                }
-            })
-        })
-        .map(|(path, entry)| (path.clone(), entry.clone()))
-        .collect()
+fn read_template_config(directory: &Path, baseline: &Manifest) -> Result<TemplateConfig> {
+    let Some(entry) = baseline.get(TEMPLATE_CONFIG) else {
+        return Ok(TemplateConfig::default());
+    };
+    let Entry::File { hash, size, .. } = entry else {
+        bail!("{TEMPLATE_CONFIG} must be a regular file");
+    };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(TEMPLATE_CONFIG))?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "{TEMPLATE_CONFIG} must be a regular file"
+    );
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == *size && blake3::hash(&bytes).to_hex().as_str() == hash,
+        "{TEMPLATE_CONFIG} changed during import"
+    );
+    let config = serde_yaml_ng::from_slice::<Option<TemplateConfig>>(&bytes)
+        .with_context(|| format!("invalid template configuration in {TEMPLATE_CONFIG}"))?
+        .unwrap_or_default();
+    check_version(config.version)?;
+    Ok(config)
+}
+
+fn matches_path(pattern: &str, path: &str) -> bool {
+    if pattern.contains('/') {
+        path == pattern
+            || path
+                .strip_prefix(pattern)
+                .is_some_and(|rest| rest.starts_with('/'))
+    } else {
+        path.split('/').any(|part| part == pattern)
+    }
+}
+
+fn filtered(
+    manifest: &Manifest,
+    exclusions: &[String],
+    inclusions: &[String],
+    omit_config: bool,
+) -> Manifest {
+    let mut selected = Manifest::new();
+    for (path, entry) in manifest {
+        if omit_config && (path == TEMPLATE_CONFIG || path.starts_with("devspace.yaml/")) {
+            continue;
+        }
+        if exclusions.iter().any(|pattern| matches_path(pattern, path)) {
+            continue;
+        }
+        if !inclusions.is_empty() && !inclusions.iter().any(|pattern| matches_path(pattern, path)) {
+            continue;
+        }
+        selected.insert(path.clone(), entry.clone());
+        // A selected nested file needs its original directory ancestors, even
+        // when the allowlist names only the file itself.
+        let mut relative = path.as_str();
+        while let Some((parent, _)) = relative.rsplit_once('/') {
+            if let Some(Entry::Directory { mode }) = manifest.get(parent) {
+                selected
+                    .entry(parent.to_owned())
+                    .or_insert(Entry::Directory { mode: *mode });
+            }
+            relative = parent;
+        }
+    }
+    selected
 }
 fn logical_size(manifest: &Manifest) -> u64 {
     manifest

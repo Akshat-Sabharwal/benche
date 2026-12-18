@@ -68,7 +68,7 @@ fn adopts_existing_tree_as_private_immutable_baseline() {
     assert!(!String::from_utf8_lossy(&templates.stdout).contains("adopted"));
     fail(&data, root, &["create", "other", "--template", "adopted"]);
     fail(&data, root, &["template", "rm", "adopted"]);
-    fail(&data, &a, &["rm", "adopted", "--yes"]);
+    fail(&data, &a, &["rm", "adopted"]);
 
     fs::write(a.join("added"), b"one").unwrap();
     fs::remove_file(a.join("original")).unwrap();
@@ -106,7 +106,7 @@ fn adopts_existing_tree_as_private_immutable_baseline() {
     assert_eq!(fs::read(a.join("added")).unwrap(), b"two");
     assert!(!a.join("original").exists());
     ok(&data, &a, &["close"]);
-    ok(&data, root, &["rm", "renamed", "--yes"]);
+    ok(&data, root, &["rm", "renamed"]);
     assert_eq!(fs::read_dir(data.join("templates")).unwrap().count(), 0);
     assert_eq!(fs::read_dir(data.join("instances")).unwrap().count(), 0);
 }
@@ -154,7 +154,7 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
     );
     assert_eq!(fs::read(existing.join("keep")).unwrap(), b"safe");
     ok(&data, &existing, &["close"]);
-    ok(&data, root, &["rm", "adopted", "--yes"]);
+    ok(&data, root, &["rm", "adopted"]);
     // Removing a private baseline leaves the reusable template available.
     ok(
         &data,

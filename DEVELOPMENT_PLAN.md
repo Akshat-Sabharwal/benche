@@ -21,7 +21,7 @@ flowchart TD
 | Registry and storage | Versioned JSON, stable IDs, immutable template revisions, delta generations, session history and locking |
 | Filesystem and deltas | Scan, hash, compare and materialize trees, preserve supported metadata and verify cleanup |
 | Compose adapter | Optional infrastructure startup, inspection, teardown and resource ownership |
-| CLI | Command parsing, confirmation, human-readable and JSON output |
+| CLI | Command parsing, formatted tables, JSON output and shell completion |
 | TUI | Namespace navigation, instance details, actions and responsive operation feedback |
 
 Keep storage implementations concrete and use synchronous Rust filesystem operations. Introduce a worker for longer TUI operations when the interface is built.
@@ -38,7 +38,7 @@ Establish safe lifecycle transitions from the first implementation. Record sessi
 
 ### 2. Reliable storage and complete CLI
 
-Extend the engine to cover deletion markers, file type changes, binary and hidden files, empty directories, symlinks, Unix permissions, self-contained Git repositories and explicit exclusions. Enforce path and mount safety, reject unsupported entries and complete recovery for interrupted opens, snapshot publication and cleanup. Keep previous generations available until publication succeeds.
+Extend the engine to cover deletion markers, file type changes, binary and hidden files, empty directories, symlinks, Unix permissions, self-contained Git repositories and template-configured inclusion and exclusion policies. Enforce path and mount safety, reject unsupported entries and complete recovery for interrupted opens, snapshot publication and cleanup. Keep previous generations available until publication succeeds.
 
 Complete the CLI contract, including template revision management, namespace listing, rename, inspection, removal, incognito sessions and recovery. Use stable IDs and exact template references throughout. Record pnpm as the default package manager for Node templates, with explicit overrides.
 

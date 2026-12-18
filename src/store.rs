@@ -10,6 +10,7 @@ use std::{
 };
 
 pub(crate) const VERSION: u32 = 1;
+pub(crate) const TEMPLATE_CONFIG: &str = "devspace.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateInfo {
@@ -18,7 +19,13 @@ pub struct TemplateInfo {
     pub revision: u64,
     pub logical_size: u64,
     pub exclusions: Vec<String>,
+    #[serde(default)]
+    pub inclusions: Vec<String>,
     pub package_manager: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub template_config: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }
@@ -34,8 +41,10 @@ pub struct InstanceInfo {
     pub stored_size: u64,
     pub incognito: bool,
     pub exclusions: Vec<String>,
+    pub inclusions: Vec<String>,
     pub package_manager: Option<String>,
     pub adopted_baseline: bool,
+    pub template_config_excluded: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +82,31 @@ pub(crate) struct TemplateMetadata {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TemplateConfig {
+    pub version: u32,
+    pub description: Option<String>,
+    #[serde(alias = "package-manager")]
+    pub package_manager: Option<String>,
+    #[serde(alias = "exclude")]
+    pub exclusions: Vec<String>,
+    #[serde(alias = "include")]
+    pub inclusions: Vec<String>,
+}
+
+impl Default for TemplateConfig {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            description: None,
+            package_manager: None,
+            exclusions: Vec::new(),
+            inclusions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Instance {
     pub version: u32,
     pub id: String,
@@ -80,6 +114,10 @@ pub(crate) struct Instance {
     pub template_name: String,
     pub template_revision: u64,
     pub exclusions: Vec<String>,
+    #[serde(default)]
+    pub inclusions: Vec<String>,
+    #[serde(default)]
+    pub template_config: bool,
     pub generation: String,
     pub incognito: bool,
 }

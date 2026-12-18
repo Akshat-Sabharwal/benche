@@ -124,6 +124,8 @@ A template is a complete baseline tree, imported once from an existing directory
 
 For Node templates, record pnpm as the default package manager, respecting explicit configuration and existing package manager declarations or lockfiles. The Devspace package declares pnpm as a template tooling dependency.
 
+Reusable templates may include a root `devspace.yaml` configuration with a format version, description, package manager, exclusions and inclusions. Capture the resolved configuration outside the template tree and omit the root YAML file from instances made using these templates. An empty inclusion list preserves all supported paths subject to exclusions. A populated inclusion list saves only matching files and directory subtrees along with their ancestors, with exclusions applied afterward. Pin the file policy to the imported revision; explicit import package-manager options override the YAML preference.
+
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
 Creating and opening a normal instance in a non-empty directory without an explicit template captures an immutable, instance-owned baseline from the existing files. Register the original directory as open after the baseline is durable. The source files remain in place during adoption, and the instance-owned baseline is reclaimed when the instance is removed. Explicit exclusions apply to adopted baselines and future snapshots.
@@ -231,11 +233,12 @@ devspace close
 devspace ls [--tree] [--json]
 devspace inspect <name> [--json]
 devspace rename <name> <new-name>
-devspace rm <name> [--yes] [--volumes]
+devspace rm <name> [--volumes]
 devspace recover
-devspace template add <name> <directory> [--exclude <path>]... [--package-manager <name>]
+devspace template add <name> <src-dir> [--exclude <path>]... [--package-manager <name>]
 devspace template ls
 devspace template rm <name-or-revision>
+devspace completions <shell>
 devspace tui
 ```
 
@@ -243,9 +246,10 @@ Semantics:
 
 - `create` registers a closed instance with an empty delta; `--open` opens it in CWD and adopts an existing non-empty directory as an instance-owned baseline when no template is selected. `--incognito` implies opening it in an empty directory. Default to the empty template for a new blank workspace. `--up` is accepted by `create` only when it opens the box.
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
-- Removing an open instance is refused; removing a closed instance requires confirmation unless explicitly bypassed. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
+- Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
 - `inspect` exposes metadata, template, session state, stored delta size, logical file size and infra details.
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
+- Human-readable listings and details use compact tables. Shell completion supports commands, options and names from the local registry.
 
 Creating an instance from an existing project adopts the working directory. Export can follow the core MVP as a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
 

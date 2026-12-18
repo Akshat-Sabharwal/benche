@@ -188,7 +188,7 @@ fn safety_and_lifecycle() {
     assert_eq!(fs::read(a.join("keep")).unwrap(), b"safe");
     fs::remove_file(fifo).unwrap();
     ok(&data, &a, &["close"]);
-    ok(&data, root, &["rm", "renamed", "--yes"]);
+    ok(&data, root, &["rm", "renamed"]);
     fail(&data, root, &["inspect", "renamed"]);
     fail(&data, root, &["diff"]);
     ok(&data, &a, &["create", "scratch", "--incognito"]);
@@ -243,7 +243,7 @@ fn node_template_preferences_and_storage_reuse() {
     let npm: serde_json::Value =
         serde_json::from_slice(&ok(&data, root, &["inspect", "npm", "--json"]).stdout).unwrap();
     assert_eq!(npm["package_manager"], "npm@11");
-    ok(&data, root, &["rm", "npm", "--yes"]);
+    ok(&data, root, &["rm", "npm"]);
     ok(&data, root, &["template", "rm", "node@2"]);
     ok(
         &data,
@@ -306,6 +306,6 @@ fn read_only_directories_round_trip() {
         0o555
     );
     ok(&data, &work, &["close"]);
-    ok(&data, root, &["rm", "box", "--yes"]);
+    ok(&data, root, &["rm", "box"]);
     ok(&data, root, &["template", "rm", "readonly"]);
 }

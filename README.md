@@ -77,7 +77,35 @@ devspace template add node-npm ~/templates/node-project --package-manager npm
 
 The package manager preference appears in template listings and instance inspection. Devspace preserves the imported project files and package-manager configuration. The repository declares pnpm as a dependency for template tooling, and dependency installation in a workspace is an ordinary developer operation.
 
-Exclusions apply to both the baseline and future sessions. Excluded entries are discarded on close and omitted on reopen. A bare name such as `node_modules` matches at any depth, while a relative path such as `frontend/dist` matches that path and its descendants. Repeat `--exclude` to specify several paths.
+### Template configuration
+
+Place an optional `devspace.yaml` file at the root of the template source directory.
+
+```yaml
+version: 1
+description: TypeScript project starter
+package_manager: pnpm
+exclusions:
+  - node_modules
+  - dist
+inclusions: []
+```
+
+Import the source using `devspace template add <name> <src-dir>`. Devspace stores the resolved YAML configuration alongside the immutable template metadata and omits the root configuration file from the template's instances. The source directory remains intact. Import a new revision to change the configuration for future instances.
+
+An empty `inclusions` list keeps all supported paths except exclusions. A populated list keeps **only** its matching files and directory subtrees, with their parent directories. Exclusions remove matching paths from that set. For example, a restricted template might use:
+
+```yaml
+inclusions:
+  - src
+  - package.json
+  - pnpm-lock.yaml
+  - .git
+```
+
+These rules apply to the original baseline and all subsequent sessions. Files outside the inclusion list or matching an exclusion are discarded on close and absent on reopen. A bare name such as `node_modules` matches at any depth, while a relative path such as `frontend/dist` matches that path and its descendants.
+
+Repeat `--exclude` on the import or create command to add exclusions. `--package-manager` on template import overrides the YAML preference, and the YAML preference takes priority over package manifests or lockfiles.
 
 ## Instance management
 
@@ -88,10 +116,26 @@ devspace ls --json
 devspace inspect systems:storage:kv-store
 devspace inspect systems:storage:kv-store --json
 devspace rename systems:storage:kv-store systems:storage:kv
-devspace rm systems:storage:kv --yes
+devspace rm systems:storage:kv
 ```
 
-Remove only closed instances. The `rm` command asks for confirmation by default.
+The `rm` command removes a closed instance immediately. An open instance must be closed first.
+
+## Shell completion
+
+Generate completions for your shell, including command names, flags, workspaces and template revisions.
+
+```sh
+devspace completions zsh
+```
+
+If `~/.zsh/completions` is part of your Zsh completion path, install the generated function there and restart your shell.
+
+```sh
+devspace completions zsh > ~/.zsh/completions/_devspace
+```
+
+For an existing Zsh session, run `autoload -Uz _devspace; compdef _devspace devspace`. The generator also supports Bash, Fish, Elvish and PowerShell.
 
 ## Temporary projects
 
@@ -109,6 +153,15 @@ Incognito creation opens the box immediately. Closing discards the working files
 devspace recover
 ```
 
-An interrupted open or close leaves a persistent operation record. Recovery can restore a committed snapshot in an empty target, restart a close that was interrupted before publication, or complete verified cleanup. When files changed after snapshotting or opening was interrupted partway through, Devspace preserves those files and reports the pending recovery.
+Devspace records an operation before opening or closing a workspace. If it is interrupted, `devspace recover` checks the saved operation record and resumes from the last durable step.
+
+| Interrupted state | Recovery action |
+|---|---|
+| Opening | Restore the saved snapshot in an empty directory, or verify a complete materialization. |
+| Saving | Preserve the working files and return the instance to open so a fresh close can save them. |
+| Snapshot ready | Publish the validated snapshot and finish close, or preserve newer files and return to open. |
+| Cleanup pending | Finish deletion of entries verified against the committed snapshot. |
+
+If recovery encounters partial or changed working files that require manual attention, it preserves them and reports the problem. `devspace ls` and `devspace inspect` expose the pending state. Recovery operates on interrupted lifecycle operations across the store.
 
 The current milestone supports normal filesystem workspaces. Docker Compose integration and the TUI are deferred.
