@@ -1,0 +1,950 @@
+use crate::{
+    store::*,
+    tree::{self, Entry, Manifest},
+};
+use anyhow::{Context, Result, bail, ensure};
+use fs2::FileExt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// Local workspace operations. All operations share an advisory state lock.
+pub struct Engine {
+    root: PathBuf,
+}
+
+impl Engine {
+    pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
+        let root = data_dir
+            .or_else(|| std::env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("XDG_DATA_HOME").map(|path| PathBuf::from(path).join("devbox"))
+            })
+            .or_else(|| {
+                std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".local/share/devbox"))
+            })
+            .context("set DEVBOX_DATA_DIR or HOME")?;
+        ensure!(
+            !root.as_os_str().is_empty(),
+            "data directory must be nonempty"
+        );
+        // Avoid creating private state in a user's home directory or the filesystem root.
+        if root.exists() {
+            let canonical = fs::canonicalize(&root)?;
+            ensure!(
+                canonical.parent().is_some()
+                    && std::env::var_os("HOME").is_none_or(|home| canonical != PathBuf::from(home)),
+                "unsafe data directory"
+            );
+        }
+        private_dir(&root)?;
+        let engine = Self {
+            root: fs::canonicalize(root)?,
+        };
+        let _lock = engine.lock()?;
+        for dir in ["templates", "instances", "recovery"] {
+            private_dir(&engine.root.join(dir))?;
+        }
+        if !engine.registry_path().exists() {
+            engine.save_registry(&Registry::default())?;
+        }
+        engine.registry()?;
+        Ok(engine)
+    }
+
+    fn lock(&self) -> Result<File> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.root.join("lock"))?;
+        FileExt::lock_exclusive(&lock)?;
+        Ok(lock)
+    }
+    fn registry_path(&self) -> PathBuf {
+        self.root.join("registry.json")
+    }
+    fn registry(&self) -> Result<Registry> {
+        let registry: Registry = read_json(&self.registry_path())?;
+        check_version(registry.version)?;
+        Ok(registry)
+    }
+    fn save_registry(&self, registry: &Registry) -> Result<()> {
+        write_json(&self.registry_path(), registry)
+    }
+    fn instance_dir(&self, id: &str) -> PathBuf {
+        self.root.join("instances").join(id)
+    }
+    fn template_dir(&self, id: &str) -> PathBuf {
+        self.root.join("templates").join(id)
+    }
+    fn blobs(&self, id: &str) -> PathBuf {
+        self.instance_dir(id).join("delta/blobs")
+    }
+    fn generation_path(&self, id: &str, generation: &str) -> PathBuf {
+        self.instance_dir(id)
+            .join("delta")
+            .join(generation)
+            .join("manifest.json")
+    }
+    fn instance(&self, id: &str) -> Result<Instance> {
+        let instance: Instance = read_json(&self.instance_dir(id).join("metadata.json"))?;
+        check_version(instance.version)?;
+        ensure!(instance.id == id, "instance identity mismatch");
+        Ok(instance)
+    }
+    fn save_instance(&self, instance: &Instance) -> Result<()> {
+        write_json(
+            &self.instance_dir(&instance.id).join("metadata.json"),
+            instance,
+        )
+    }
+    fn generation(&self, instance: &Instance) -> Result<Generation> {
+        self.read_generation(&instance.id, &instance.generation)
+    }
+    fn read_generation(&self, id: &str, generation: &str) -> Result<Generation> {
+        let data: Generation = read_json(&self.generation_path(id, generation))?;
+        check_version(data.version)?;
+        Ok(data)
+    }
+    fn save_generation(
+        &self,
+        instance: &Instance,
+        generation: &str,
+        data: &Generation,
+    ) -> Result<()> {
+        let path = self.generation_path(&instance.id, generation);
+        private_dir(path.parent().context("missing generation directory")?)?;
+        write_json(&path, data)?;
+        sync_dir(&self.instance_dir(&instance.id).join("delta"))
+    }
+    fn template_manifest(&self, id: &str) -> Result<Manifest> {
+        if id == "empty" {
+            return Ok(Manifest::new());
+        }
+        let manifest: TemplateManifest = read_json(&self.template_dir(id).join("manifest.json"))?;
+        check_version(manifest.version)?;
+        Ok(manifest.entries)
+    }
+    fn empty_template() -> TemplateInfo {
+        TemplateInfo {
+            name: "empty".into(),
+            id: "empty".into(),
+            revision: 1,
+            logical_size: 0,
+            exclusions: vec![],
+            package_manager: None,
+        }
+    }
+    fn resolve_template(registry: &Registry, name: &str) -> Result<TemplateInfo> {
+        if matches!(name, "empty" | "empty@1") {
+            return Ok(Self::empty_template());
+        }
+        let (base, revision) = if let Some((base, version)) = name.rsplit_once('@') {
+            (
+                base,
+                Some(
+                    version
+                        .parse::<u64>()
+                        .context("invalid template revision")?,
+                ),
+            )
+        } else {
+            (name, None)
+        };
+        registry
+            .templates
+            .iter()
+            .filter(|info| {
+                info.name == base && revision.is_none_or(|version| info.revision == version)
+            })
+            .max_by_key(|info| info.revision)
+            .or_else(|| registry.templates.iter().find(|info| info.id == name))
+            .cloned()
+            .with_context(|| format!("unknown template {name}"))
+    }
+
+    pub fn template_add(
+        &self,
+        name: &str,
+        directory: &Path,
+        exclusions: Vec<String>,
+        package_manager: Option<String>,
+    ) -> Result<TemplateInfo> {
+        validate_name(name)?;
+        ensure!(name != "empty", "empty is a reserved template name");
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let directory = fs::canonicalize(directory)?;
+        ensure!(
+            !directory.starts_with(&self.root) && !self.root.starts_with(&directory),
+            "template directory overlaps Devbox storage"
+        );
+        let exclusions = normalize_exclusions(exclusions)?;
+        let baseline = tree::scan(&directory)?;
+        let entries = filtered(&baseline, &exclusions);
+        let package_manager = detect_package_manager(&directory, &entries, package_manager)?;
+        let revision = registry
+            .templates
+            .iter()
+            .filter(|info| info.name == name)
+            .map(|info| info.revision)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let info = TemplateInfo {
+            name: name.into(),
+            id: id(),
+            revision,
+            logical_size: logical_size(&entries),
+            exclusions,
+            package_manager,
+        };
+        let temp = tempfile::Builder::new()
+            .prefix(".import-")
+            .tempdir_in(self.root.join("templates"))?;
+        private_dir(&temp.path().join("tree"))?;
+        private_dir(&temp.path().join("blobs"))?;
+        for (path, entry) in &entries {
+            if let Entry::File { hash, .. } = entry {
+                let blob = temp.path().join("blobs").join(hash);
+                if !blob.exists() {
+                    tree::copy_blob(&directory, path, entry, &blob)?;
+                }
+            }
+        }
+        tree::materialize(&temp.path().join("tree"), &entries, |_, entry| {
+            let Entry::File { hash, .. } = entry else {
+                bail!("expected regular file");
+            };
+            Ok(temp.path().join("blobs").join(hash))
+        })?;
+        ensure!(
+            tree::scan(&directory)? == baseline,
+            "template source changed while importing"
+        );
+        fs::remove_dir_all(temp.path().join("blobs"))?;
+        write_json(
+            &temp.path().join("manifest.json"),
+            &TemplateManifest {
+                version: VERSION,
+                entries,
+            },
+        )?;
+        write_json(
+            &temp.path().join("metadata.json"),
+            &TemplateMetadata {
+                version: VERSION,
+                info: info.clone(),
+            },
+        )?;
+        fs::rename(temp.path(), self.template_dir(&info.id))?;
+        sync_dir(&self.root.join("templates"))?;
+        registry.templates.push(info.clone());
+        self.save_registry(&registry)?;
+        Ok(info)
+    }
+
+    pub fn templates(&self) -> Result<Vec<TemplateInfo>> {
+        let _lock = self.lock()?;
+        let mut templates = self.registry()?.templates;
+        templates.push(Self::empty_template());
+        templates.sort_by(|a, b| (&a.name, a.revision).cmp(&(&b.name, b.revision)));
+        Ok(templates)
+    }
+    pub fn template_remove(&self, name: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let template = Self::resolve_template(&registry, name)?;
+        ensure!(template.id != "empty", "empty template cannot be removed");
+        for id in registry.instances.values() {
+            ensure!(
+                self.instance(id)?.template_id != template.id,
+                "template revision is in use"
+            );
+        }
+        registry.templates.retain(|info| info.id != template.id);
+        self.save_registry(&registry)?;
+        fs::remove_dir_all(self.template_dir(&template.id))?;
+        sync_dir(&self.root.join("templates"))
+    }
+
+    pub fn create(
+        &self,
+        name: &str,
+        template: Option<&str>,
+        exclusions: Vec<String>,
+        open: bool,
+        incognito: bool,
+        target: &Path,
+    ) -> Result<InstanceInfo> {
+        validate_name(name)?;
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        ensure!(
+            !registry.instances.contains_key(name),
+            "instance {name} already exists"
+        );
+        let template = Self::resolve_template(&registry, template.unwrap_or("empty"))?;
+        let exclusions = normalize_exclusions(
+            template
+                .exclusions
+                .iter()
+                .cloned()
+                .chain(exclusions)
+                .collect(),
+        )?;
+        let target = if open || incognito {
+            Some(self.validate_target(&registry, target)?)
+        } else {
+            None
+        };
+        let instance = Instance {
+            version: VERSION,
+            id: id(),
+            template_id: template.id.clone(),
+            template_name: template.name,
+            template_revision: template.revision,
+            exclusions,
+            generation: id(),
+            incognito,
+        };
+        private_dir(&self.blobs(&instance.id))?;
+        let effective = filtered(
+            &self.template_manifest(&instance.template_id)?,
+            &instance.exclusions,
+        );
+        self.save_generation(
+            &instance,
+            &instance.generation,
+            &Generation {
+                version: VERSION,
+                previous: None,
+                effective,
+                changes: BTreeMap::new(),
+            },
+        )?;
+        self.save_instance(&instance)?;
+        sync_dir(&self.root.join("instances"))?;
+        registry.instances.insert(name.into(), instance.id.clone());
+        self.save_registry(&registry)?;
+        self.log(&instance.id, "create", name)?;
+        if let Some(target) = target {
+            self.open_locked(&mut registry, &instance, target)?;
+        }
+        self.info(&registry, name, &instance)
+    }
+
+    fn resolve_instance(&self, registry: &Registry, name: &str) -> Result<Instance> {
+        self.instance(
+            registry
+                .instances
+                .get(name)
+                .with_context(|| format!("unknown instance {name}"))?,
+        )
+    }
+    fn validate_target(&self, registry: &Registry, target: &Path) -> Result<PathBuf> {
+        ensure!(
+            fs::symlink_metadata(target)?.is_dir(),
+            "target must be a real directory"
+        );
+        let target = fs::canonicalize(target)?;
+        ensure!(
+            target.parent().is_some()
+                && std::env::var_os("HOME").is_none_or(|home| target != PathBuf::from(home)),
+            "unsafe workspace target"
+        );
+        ensure!(
+            !target.starts_with(&self.root) && !self.root.starts_with(&target),
+            "target overlaps Devbox storage"
+        );
+        ensure!(
+            fs::read_dir(&target)?.next().is_none(),
+            "target directory is not empty"
+        );
+        let identity = tree::identity(&target)?;
+        for session in registry.sessions.values() {
+            ensure!(
+                session.identity != identity
+                    && !target.starts_with(&session.target)
+                    && !session.target.starts_with(&target),
+                "target is already assigned to another workspace"
+            );
+        }
+        Ok(target)
+    }
+    fn source(
+        &self,
+        instance: &Instance,
+        baseline: &Manifest,
+        path: &str,
+        entry: &Entry,
+    ) -> Result<PathBuf> {
+        let Entry::File { hash, .. } = entry else {
+            bail!("expected a regular file");
+        };
+        if same_content(baseline.get(path), entry) {
+            Ok(self
+                .template_dir(&instance.template_id)
+                .join("tree")
+                .join(path))
+        } else {
+            Ok(self.blobs(&instance.id).join(hash))
+        }
+    }
+    fn materialize(&self, instance: &Instance, session: &Session) -> Result<()> {
+        self.check_session(session)?;
+        let manifest = self.generation(instance)?.effective;
+        let baseline = self.template_manifest(&instance.template_id)?;
+        tree::materialize(&session.target, &manifest, |path, entry| {
+            self.source(instance, &baseline, path, entry)
+        })?;
+        self.check_session(session)
+    }
+    fn open_locked(
+        &self,
+        registry: &mut Registry,
+        instance: &Instance,
+        target: PathBuf,
+    ) -> Result<()> {
+        ensure!(
+            !registry.sessions.contains_key(&instance.id),
+            "instance already has an active session"
+        );
+        let session = Session {
+            identity: tree::identity(&target)?,
+            target,
+            phase: Phase::Opening,
+        };
+        registry
+            .sessions
+            .insert(instance.id.clone(), session.clone());
+        self.save_registry(registry)?;
+        self.materialize(instance, &session)?;
+        registry
+            .sessions
+            .get_mut(&instance.id)
+            .context("missing session")?
+            .phase = Phase::Open;
+        self.save_registry(registry)?;
+        self.log(&instance.id, "open", &session.target.display().to_string())
+    }
+    pub fn open(&self, name: &str, target: &Path) -> Result<InstanceInfo> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        let target = self.validate_target(&registry, target)?;
+        self.open_locked(&mut registry, &instance, target)?;
+        self.info(&registry, name, &instance)
+    }
+    fn check_session(&self, session: &Session) -> Result<()> {
+        ensure!(
+            tree::identity(&session.target)? == session.identity,
+            "registered workspace directory was replaced"
+        );
+        Ok(())
+    }
+
+    pub fn close(&self, target: &Path) -> Result<InstanceInfo> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let target = fs::canonicalize(target)?;
+        let id = registry
+            .sessions
+            .iter()
+            .find(|(_, session)| session.target == target)
+            .map(|(id, _)| id.clone())
+            .with_context(|| {
+                if registry
+                    .sessions
+                    .values()
+                    .any(|session| target.starts_with(&session.target))
+                {
+                    "return to the registered workspace root before closing"
+                } else {
+                    "current directory is not a registered workspace"
+                }
+            })?;
+        let name = registry
+            .instances
+            .iter()
+            .find(|(_, value)| **value == id)
+            .map(|(name, _)| name.clone())
+            .context("missing instance name")?;
+        let instance = self.instance(&id)?;
+        let session = registry
+            .sessions
+            .get(&id)
+            .context("missing session")?
+            .clone();
+        self.check_session(&session)?;
+        ensure!(
+            matches!(session.phase, Phase::Open | Phase::Saving),
+            "operation pending; run devbox recover"
+        );
+        registry
+            .sessions
+            .get_mut(&id)
+            .context("missing session")?
+            .phase = Phase::Saving;
+        self.save_registry(&registry)?;
+        let actual = tree::scan(&session.target)?;
+        let generation = if instance.incognito {
+            None
+        } else {
+            Some(self.snapshot(&instance, &session, &actual)?)
+        };
+        self.check_session(&session)?;
+        ensure!(
+            tree::scan(&session.target)? == actual,
+            "workspace changed during snapshot"
+        );
+        registry
+            .sessions
+            .get_mut(&id)
+            .context("missing session")?
+            .phase = Phase::Ready {
+            generation,
+            expected: actual,
+        };
+        self.save_registry(&registry)?;
+        self.finish_close(&mut registry, &name, &instance, false)
+    }
+
+    fn snapshot(
+        &self,
+        instance: &Instance,
+        session: &Session,
+        actual: &Manifest,
+    ) -> Result<String> {
+        let previous = self.generation(instance)?;
+        let effective = filtered(actual, &instance.exclusions);
+        let baseline = self.template_manifest(&instance.template_id)?;
+        let blobs = self.blobs(&instance.id);
+        let staging = tempfile::Builder::new()
+            .prefix(".stage-")
+            .tempdir_in(&blobs)?;
+        for (path, entry) in &effective {
+            if let Entry::File { hash, size, .. } = entry {
+                if same_content(baseline.get(path), entry) {
+                    verify_content(
+                        &self
+                            .template_dir(&instance.template_id)
+                            .join("tree")
+                            .join(path),
+                        hash,
+                        *size,
+                    )?;
+                    continue;
+                }
+                let destination = blobs.join(hash);
+                if !destination.exists() {
+                    let staged = staging.path().join(hash);
+                    tree::copy_blob(&session.target, path, entry, &staged)?;
+                    fs::rename(&staged, &destination)?;
+                }
+                verify_content(&destination, hash, *size)?;
+            }
+        }
+        sync_dir(&blobs)?;
+        let generation = id();
+        let changes = changes_from(&previous.effective, &effective);
+        self.save_generation(
+            instance,
+            &generation,
+            &Generation {
+                version: VERSION,
+                previous: Some(instance.generation.clone()),
+                effective,
+                changes,
+            },
+        )?;
+        Ok(generation)
+    }
+
+    fn finish_close(
+        &self,
+        registry: &mut Registry,
+        name: &str,
+        instance: &Instance,
+        recovering: bool,
+    ) -> Result<InstanceInfo> {
+        let mut instance = instance.clone();
+        let mut session = registry
+            .sessions
+            .get(&instance.id)
+            .context("missing session")?
+            .clone();
+        self.check_session(&session)?;
+        if let Phase::Ready {
+            generation,
+            expected,
+        } = session.phase.clone()
+        {
+            ensure!(
+                tree::scan(&session.target)? == expected,
+                "workspace changed before snapshot publication; preserved for recovery"
+            );
+            if let Some(generation) = generation {
+                self.read_generation(&instance.id, &generation)?;
+                instance.generation = generation;
+                self.save_instance(&instance)?;
+            }
+            session.phase = Phase::Cleaning { expected };
+            registry
+                .sessions
+                .insert(instance.id.clone(), session.clone());
+            self.save_registry(registry)?;
+        }
+        let Phase::Cleaning { expected } = &session.phase else {
+            bail!("no pending cleanup");
+        };
+        tree::remove_verified(&session.target, expected, recovering)?;
+        self.check_session(&session)?;
+        // The registry is authoritative: an unregistered instance directory is never opened.
+        registry.sessions.remove(&instance.id);
+        if instance.incognito {
+            registry.instances.remove(name);
+        }
+        self.save_registry(registry)?;
+        let mut info = self.info(registry, name, &instance)?;
+        if instance.incognito {
+            fs::remove_dir_all(self.instance_dir(&instance.id))?;
+            sync_dir(&self.root.join("instances"))?;
+            info.state = "disposed".into();
+            info.logical_size = 0;
+            info.stored_size = 0;
+        } else {
+            self.log(&instance.id, "close", &session.target.display().to_string())?;
+            self.cleanup_generations(&instance)?;
+        }
+        Ok(info)
+    }
+    fn cleanup_generations(&self, instance: &Instance) -> Result<()> {
+        let manifest = self.generation(instance)?.effective;
+        let baseline = self.template_manifest(&instance.template_id)?;
+        let referenced = stored_hashes(&manifest, &baseline);
+        for entry in fs::read_dir(self.instance_dir(&instance.id).join("delta"))? {
+            let entry = entry?;
+            if entry.file_name() != "blobs" && entry.file_name() != instance.generation.as_str() {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        for entry in fs::read_dir(self.blobs(&instance.id))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !referenced.contains_key(name.to_str().unwrap_or("")) {
+                if entry.file_type()?.is_dir() {
+                    fs::remove_dir_all(entry.path())?;
+                } else {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+        }
+        sync_dir(&self.blobs(&instance.id))?;
+        sync_dir(&self.instance_dir(&instance.id).join("delta"))
+    }
+
+    pub fn recover(&self) -> Result<Vec<String>> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let sessions = registry.sessions.clone();
+        let mut messages = Vec::new();
+        for (id, session) in sessions {
+            let name = registry
+                .instances
+                .iter()
+                .find(|(_, value)| **value == id)
+                .map(|(name, _)| name.clone())
+                .context("missing instance name")?;
+            let instance = self.instance(&id)?;
+            let result = (|| -> Result<()> {
+                self.check_session(&session)?;
+                match &session.phase {
+                    Phase::Open => return Ok(()),
+                    Phase::Opening => {
+                        let actual = tree::scan(&session.target)?;
+                        let manifest = self.generation(&instance)?.effective;
+                        if actual != manifest {
+                            ensure!(
+                                actual.is_empty(),
+                                "partial materialization preserved; move its files to a safe location and run recover again"
+                            );
+                            self.materialize(&instance, &session)?;
+                        }
+                        registry
+                            .sessions
+                            .get_mut(&id)
+                            .context("missing session")?
+                            .phase = Phase::Open;
+                        self.save_registry(&registry)?;
+                    }
+                    Phase::Saving => {
+                        registry
+                            .sessions
+                            .get_mut(&id)
+                            .context("missing session")?
+                            .phase = Phase::Open;
+                        self.save_registry(&registry)?;
+                        self.cleanup_generations(&instance)?;
+                    }
+                    Phase::Ready { expected, .. } => {
+                        if tree::scan(&session.target)? != *expected {
+                            // No cleanup has begun; a fresh close can preserve the newer workspace state.
+                            registry
+                                .sessions
+                                .get_mut(&id)
+                                .context("missing session")?
+                                .phase = Phase::Open;
+                            self.save_registry(&registry)?;
+                            self.cleanup_generations(&instance)?;
+                        } else {
+                            self.finish_close(&mut registry, &name, &instance, true)?;
+                        }
+                    }
+                    Phase::Cleaning { .. } => {
+                        self.finish_close(&mut registry, &name, &instance, true)?;
+                    }
+                }
+                Ok(())
+            })();
+            if !matches!(session.phase, Phase::Open) {
+                match result {
+                    Ok(()) => messages.push(format!("Recovered {name}")),
+                    Err(error) => {
+                        messages.push(format!("{name}: recovery still required: {error:#}"))
+                    }
+                }
+            }
+        }
+        if messages.is_empty() {
+            messages.push("No pending operations".into());
+        }
+        Ok(messages)
+    }
+
+    fn info(&self, registry: &Registry, name: &str, instance: &Instance) -> Result<InstanceInfo> {
+        let generation = self.generation(instance)?;
+        let baseline = self.template_manifest(&instance.template_id)?;
+        let session = registry.sessions.get(&instance.id);
+        let logical =
+            if let Some(session) = session.filter(|session| matches!(session.phase, Phase::Open)) {
+                self.check_session(session)?;
+                logical_size(&filtered(
+                    &tree::scan(&session.target)?,
+                    &instance.exclusions,
+                ))
+            } else {
+                logical_size(&generation.effective)
+            };
+        Ok(InstanceInfo {
+            name: name.into(),
+            id: instance.id.clone(),
+            template: format!("{}@{}", instance.template_name, instance.template_revision),
+            state: session
+                .map_or("closed", |session| session.phase.name())
+                .into(),
+            path: session.map(|session| session.target.clone()),
+            logical_size: logical,
+            stored_size: stored_hashes(&generation.effective, &baseline)
+                .values()
+                .sum(),
+            incognito: instance.incognito,
+            exclusions: instance.exclusions.clone(),
+        })
+    }
+    pub fn list(&self) -> Result<Vec<InstanceInfo>> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        registry
+            .instances
+            .iter()
+            .map(|(name, id)| self.info(&registry, name, &self.instance(id)?))
+            .collect()
+    }
+    pub fn inspect(&self, name: &str) -> Result<InstanceInfo> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        self.info(&registry, name, &self.resolve_instance(&registry, name)?)
+    }
+    pub fn rename(&self, name: &str, new_name: &str) -> Result<InstanceInfo> {
+        validate_name(new_name)?;
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        ensure!(
+            !registry.instances.contains_key(new_name),
+            "instance {new_name} already exists"
+        );
+        let instance = self.resolve_instance(&registry, name)?;
+        registry.instances.remove(name);
+        registry
+            .instances
+            .insert(new_name.into(), instance.id.clone());
+        self.save_registry(&registry)?;
+        self.log(&instance.id, "rename", &format!("{name} -> {new_name}"))?;
+        self.info(&registry, new_name, &instance)
+    }
+    pub fn remove(&self, name: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        ensure!(
+            !registry.sessions.contains_key(&instance.id),
+            "close the instance before removing it"
+        );
+        registry.instances.remove(name);
+        self.save_registry(&registry)?;
+        fs::remove_dir_all(self.instance_dir(&instance.id))?;
+        sync_dir(&self.root.join("instances"))
+    }
+    fn log(&self, id: &str, event: &str, detail: &str) -> Result<()> {
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.instance_dir(id).join("sessions.jsonl"))?;
+        let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        serde_json::to_writer(
+            &mut log,
+            &serde_json::json!({"version": VERSION, "timestamp": timestamp, "event": event, "detail": detail}),
+        )?;
+        log.write_all(b"\n")?;
+        log.sync_all()?;
+        Ok(())
+    }
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    ensure!(
+        name.split(':').all(|part| !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))),
+        "invalid semantic name: {name}"
+    );
+    Ok(())
+}
+fn normalize_exclusions(exclusions: Vec<String>) -> Result<Vec<String>> {
+    let mut result = BTreeSet::new();
+    for exclusion in exclusions {
+        let exclusion = exclusion.trim_end_matches('/');
+        tree::valid_relative(exclusion)?;
+        result.insert(exclusion.to_owned());
+    }
+    Ok(result.into_iter().collect())
+}
+fn filtered(manifest: &Manifest, exclusions: &[String]) -> Manifest {
+    manifest
+        .iter()
+        .filter(|(path, _)| {
+            !exclusions.iter().any(|exclusion| {
+                if exclusion.contains('/') {
+                    *path == exclusion
+                        || path
+                            .strip_prefix(exclusion)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                } else {
+                    path.split('/').any(|part| part == exclusion)
+                }
+            })
+        })
+        .map(|(path, entry)| (path.clone(), entry.clone()))
+        .collect()
+}
+fn logical_size(manifest: &Manifest) -> u64 {
+    manifest
+        .values()
+        .map(|entry| match entry {
+            Entry::File { size, .. } => *size,
+            _ => 0,
+        })
+        .sum()
+}
+fn same_content(baseline: Option<&Entry>, entry: &Entry) -> bool {
+    matches!((baseline, entry), (Some(Entry::File { hash: base_hash, size: base_size, .. }), Entry::File { hash, size, .. }) if base_hash == hash && base_size == size)
+}
+fn stored_hashes(manifest: &Manifest, baseline: &Manifest) -> BTreeMap<String, u64> {
+    manifest
+        .iter()
+        .filter_map(|(path, entry)| match entry {
+            Entry::File { hash, size, .. } if !same_content(baseline.get(path), entry) => {
+                Some((hash.clone(), *size))
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn changes_from(previous: &Manifest, current: &Manifest) -> BTreeMap<String, Change> {
+    let mut changes = BTreeMap::new();
+    for (path, entry) in current {
+        match previous.get(path) {
+            None => {
+                changes.insert(path.clone(), Change::Added(entry.clone()));
+            }
+            Some(old) if old != entry => {
+                changes.insert(path.clone(), Change::Modified(entry.clone()));
+            }
+            _ => {}
+        }
+    }
+    for path in previous.keys().filter(|path| !current.contains_key(*path)) {
+        changes.insert(path.clone(), Change::Deleted);
+    }
+    changes
+}
+fn verify_content(path: &Path, expected_hash: &str, expected_size: u64) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() == expected_size,
+        "invalid stored content: {}",
+        path.display()
+    );
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(&mut file)?;
+    ensure!(
+        hasher.finalize().to_hex().as_str() == expected_hash,
+        "corrupt stored content: {}",
+        path.display()
+    );
+    Ok(())
+}
+fn detect_package_manager(
+    directory: &Path,
+    entries: &Manifest,
+    explicit: Option<String>,
+) -> Result<Option<String>> {
+    if let Some(manager) = explicit {
+        ensure!(
+            !manager.trim().is_empty(),
+            "package manager cannot be empty"
+        );
+        return Ok(Some(manager));
+    }
+    if !matches!(entries.get("package.json"), Some(Entry::File { .. })) {
+        return Ok(None);
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(directory.join("package.json"))?;
+    let package: serde_json::Value =
+        serde_json::from_reader(file).context("invalid package.json")?;
+    if let Some(manager) = package
+        .get("packageManager")
+        .and_then(serde_json::Value::as_str)
+    {
+        return Ok(Some(manager.into()));
+    }
+    Ok(Some("pnpm".into()))
+}
