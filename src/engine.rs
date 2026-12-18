@@ -23,7 +23,10 @@ impl Engine {
         let root = data_dir
             .or_else(|| std::env::var_os("DEVBOX_DATA_DIR").map(PathBuf::from))
             .or_else(|| {
-                std::env::var_os("XDG_DATA_HOME").map(|path| PathBuf::from(path).join("devbox"))
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join("devbox"))
             })
             .or_else(|| {
                 std::env::var_os("HOME").map(|path| PathBuf::from(path).join(".local/share/devbox"))
@@ -314,7 +317,7 @@ impl Engine {
         *last_revision = (*last_revision).max(template.revision);
         registry.templates.retain(|info| info.id != template.id);
         self.save_registry(&registry)?;
-        fs::remove_dir_all(self.template_dir(&template.id))?;
+        remove_template_tree(&self.template_dir(&template.id))?;
         sync_dir(&self.root.join("templates"))
     }
 
@@ -634,8 +637,8 @@ impl Engine {
                 "workspace changed before snapshot publication; preserved for recovery"
             );
             if let Some(generation) = generation {
-                self.read_generation(&instance.id, &generation)?;
                 instance.generation = generation;
+                self.validate_snapshot(&instance, &expected)?;
                 self.save_instance(&instance)?;
             }
             session.phase = Phase::Cleaning { expected };
@@ -648,21 +651,7 @@ impl Engine {
             bail!("no pending cleanup");
         };
         if !instance.incognito {
-            let committed = self.generation(&instance)?;
-            ensure!(
-                committed.effective == filtered(expected, &instance.exclusions),
-                "committed snapshot does not match the session; working files preserved"
-            );
-            let baseline = self.template_manifest(&instance.template_id)?;
-            for (path, entry) in &committed.effective {
-                if let Entry::File { hash, size, .. } = entry {
-                    verify_content(
-                        &self.source(&instance, &baseline, path, entry)?,
-                        hash,
-                        *size,
-                    )?;
-                }
-            }
+            self.validate_snapshot(&instance, expected)?;
         }
         tree::remove_verified(&session.target, expected, recovering)?;
         self.check_session(&session)?;
@@ -684,6 +673,21 @@ impl Engine {
             self.cleanup_generations(&instance)?;
         }
         Ok(info)
+    }
+
+    fn validate_snapshot(&self, instance: &Instance, expected: &Manifest) -> Result<()> {
+        let committed = self.generation(instance)?;
+        ensure!(
+            committed.effective == filtered(expected, &instance.exclusions),
+            "snapshot does not match the session; working files preserved"
+        );
+        let baseline = self.template_manifest(&instance.template_id)?;
+        for (path, entry) in &committed.effective {
+            if let Entry::File { hash, size, .. } = entry {
+                verify_content(&self.source(instance, &baseline, path, entry)?, hash, *size)?;
+            }
+        }
+        Ok(())
     }
     fn cleanup_generations(&self, instance: &Instance) -> Result<()> {
         let manifest = self.generation(instance)?.effective;
@@ -817,7 +821,7 @@ impl Engine {
                     || (uuid::Uuid::parse_str(name).is_ok()
                         && !registry.templates.iter().any(|info| info.id == name))
             }) {
-                fs::remove_dir_all(entry.path())?;
+                remove_template_tree(&entry.path())?;
             }
         }
         sync_dir(&self.root.join("instances"))?;
@@ -918,6 +922,16 @@ impl Engine {
         log.sync_all()?;
         Ok(())
     }
+}
+
+fn remove_template_tree(directory: &Path) -> Result<()> {
+    let tree_path = directory.join("tree");
+    if tree_path.is_dir() {
+        let manifest = tree::scan(&tree_path)?;
+        tree::remove_verified(&tree_path, &manifest, false)?;
+    }
+    fs::remove_dir_all(directory)?;
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {

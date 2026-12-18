@@ -216,3 +216,49 @@ fn node_template_preferences_and_storage_reuse() {
             .unwrap();
     assert_eq!(info["package_manager"], "pnpm");
 }
+
+#[test]
+fn read_only_directories_round_trip() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let template = root.join("template");
+    let work = root.join("work");
+    fs::create_dir_all(template.join("readonly")).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::write(template.join("readonly/file"), b"preserved").unwrap();
+    fs::set_permissions(template.join("readonly"), fs::Permissions::from_mode(0o555)).unwrap();
+    ok(
+        &data,
+        root,
+        &["template", "add", "readonly", template.to_str().unwrap()],
+    );
+    fs::set_permissions(template.join("readonly"), fs::Permissions::from_mode(0o755)).unwrap();
+    ok(
+        &data,
+        &work,
+        &["create", "box", "--template", "readonly", "--open"],
+    );
+    assert_eq!(
+        fs::metadata(work.join("readonly"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    ok(&data, &work, &["close"]);
+    ok(&data, &work, &["open", "box"]);
+    assert_eq!(fs::read(work.join("readonly/file")).unwrap(), b"preserved");
+    assert_eq!(
+        fs::metadata(work.join("readonly"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    ok(&data, &work, &["close"]);
+    ok(&data, root, &["rm", "box", "--yes"]);
+    ok(&data, root, &["template", "rm", "readonly"]);
+}

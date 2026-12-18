@@ -156,7 +156,7 @@ Delta:    replace package.json
 Result:   package.json, tsconfig.json, src/container.ts
 ```
 
-Reopening copies the baseline into the working directory, performs required deletions and type replacements, restores added and modified entries, and restores supported permissions. Apply changes in dependency-safe order, including file-to-directory and directory-to-file transitions.
+Reopening materializes the latest effective manifest into the working directory, reading inherited content from the template and changed content from instance blobs. Restore directories, files, symlinks and supported permissions in dependency-safe order. The effective manifest accounts for deletions and type replacements.
 
 Each successful close records changes against the previous instance state and publishes a complete effective manifest referencing existing template files and instance blobs. The effective manifest incorporates earlier changes, so reopening requires only the latest generation and its referenced content. Retain the previous committed generation until the new one is safely published. Reclaim unreferenced instance blobs and abandoned staging data during safe cleanup.
 

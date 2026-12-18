@@ -29,7 +29,6 @@ pub(crate) enum Entry {
 pub(crate) struct Identity {
     dev: u64,
     ino: u64,
-    mount: u64,
 }
 
 fn mount_id(file: &File) -> Result<u64> {
@@ -46,7 +45,6 @@ fn fd_identity(file: &File) -> Result<Identity> {
     Ok(Identity {
         dev: meta.dev(),
         ino: meta.ino(),
-        mount: mount_id(file)?,
     })
 }
 
@@ -373,6 +371,7 @@ pub(crate) fn materialize(
 pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: bool) -> Result<()> {
     let dir = root_fd(root)?;
     let initial = fd_identity(&dir)?;
+    let mount = mount_id(&dir)?;
     let current = scan_fd(&dir)?;
     if allow_missing {
         ensure!(
@@ -389,9 +388,9 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
     }
     for (relative, entry) in current.iter().rev() {
         ensure!(identity(root)? == initial, "working directory was replaced");
-        let (parent, name) = parent_at(&dir, relative, initial.mount)?;
+        let (parent, name) = parent_at(&dir, relative, mount)?;
         ensure!(
-            &read_entry(&parent, &name, relative, initial.mount)? == entry,
+            &read_entry(&parent, &name, relative, mount)? == entry,
             "workspace entry changed: {relative}"
         );
         let flags = if matches!(entry, Entry::Directory { .. }) {
@@ -400,9 +399,19 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
             0
         };
         let name = name_c(&name)?;
+        let permissions = parent.metadata()?.permissions();
+        let original_mode = permissions.mode();
+        let needs_write = original_mode & 0o200 == 0;
+        if needs_write {
+            parent.set_permissions(fs::Permissions::from_mode(original_mode | 0o200))?;
+        }
         let result = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) };
-        if result < 0 {
-            return Err(io::Error::last_os_error()).with_context(|| format!("remove {relative}"));
+        let unlink_error = (result < 0).then(io::Error::last_os_error);
+        if needs_write {
+            parent.set_permissions(permissions)?;
+        }
+        if let Some(error) = unlink_error {
+            return Err(error).with_context(|| format!("remove {relative}"));
         }
         parent.sync_all()?;
     }

@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use tempfile::TempDir;
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> String {
     let o = Command::new(env!("CARGO_BIN_EXE_devbox"))
@@ -149,4 +149,53 @@ fn recovery_and_git_history() {
         &["open", "project", "--path", work.to_str().unwrap()],
     );
     assert_eq!(fs::read(work.join("file/child")).unwrap(), b"two");
+}
+
+#[test]
+fn interrupted_publication_rejects_corrupt_blob() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    run(&data, &work, &["create", "box", "--open"]);
+    fs::write(work.join("file"), b"one").unwrap();
+    run(&data, &work, &["close"]);
+    let info: Value =
+        serde_json::from_str(&run(&data, root, &["inspect", "box", "--json"])).unwrap();
+    let id = info["id"].as_str().unwrap();
+    let instance = data.join("instances").join(id);
+    let metadata = instance.join("metadata.json");
+    let previous = read(&metadata)["generation"].as_str().unwrap().to_owned();
+    run(&data, &work, &["open", "box"]);
+    fs::write(work.join("file"), b"two").unwrap();
+    let hash = blake3::hash(b"two").to_hex().to_string();
+    let mode = fs::metadata(work.join("file"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    let expected = json!({"file": {"type": "file", "mode": mode, "hash": hash, "size": 3}});
+    let next = uuid::Uuid::new_v4().to_string();
+    let staged_dir = instance.join("delta").join(&next);
+    fs::create_dir(&staged_dir).unwrap();
+    write(
+        &staged_dir.join("manifest.json"),
+        &json!({"version": 1, "previous": previous, "effective": expected, "changes": {}}),
+    );
+    let blob = instance.join("delta/blobs").join(&hash);
+    fs::write(&blob, b"bad").unwrap();
+    phase(
+        &data,
+        id,
+        json!({"state": "ready", "generation": next, "expected": expected}),
+    );
+    assert!(fail(&data, root, &["recover"]).contains("corrupt stored content"));
+    assert_eq!(read(&metadata)["generation"], previous);
+    assert_eq!(fs::read(work.join("file")).unwrap(), b"two");
+    fs::write(&blob, b"two").unwrap();
+    run(&data, root, &["recover"]);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 0);
+    run(&data, &work, &["open", "box"]);
+    assert_eq!(fs::read(work.join("file")).unwrap(), b"two");
 }
