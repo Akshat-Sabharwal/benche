@@ -30,7 +30,7 @@ Keep storage implementations concrete and use synchronous Rust filesystem operat
 
 ### 1. Working workspace engine
 
-Establish the Cargo project, persistent registry and template import, including the empty template. Implement the complete `new`, `open`, `close` and reopen workflow for small project trees. Represent snapshots as independent deltas against the exact immutable template revision, using content-addressed blobs.
+Establish the Cargo project, persistent registry and template import, including the empty template. Implement the complete `create`, `open`, `close` and reopen workflow for small project trees. Compare each close against the previous effective instance state, storing session changes and publishing a complete effective manifest. Reuse content-addressed blobs and the immutable template across generations.
 
 Establish safe lifecycle transitions from the first implementation. Record session ownership and directory identity before materialization, stage and validate snapshots before durable publication, and verify files before cleanup. Use locking and atomic state updates, and retain recoverable operation state upon interruption.
 
@@ -40,23 +40,23 @@ Establish safe lifecycle transitions from the first implementation. Record sessi
 
 Extend the engine to cover deletion markers, file type changes, binary and hidden files, empty directories, symlinks, Unix permissions, self-contained Git repositories and explicit exclusions. Enforce path and mount safety, reject unsupported entries and complete recovery for interrupted opens, snapshot publication and cleanup. Keep previous generations available until publication succeeds.
 
-Complete the CLI contract, including template revision management, namespace listing, rename, inspection, diff, removal, incognito sessions and recovery. Use stable IDs and exact template references throughout.
+Complete the CLI contract, including template revision management, namespace listing, rename, inspection, removal, incognito sessions and recovery. Use stable IDs and exact template references throughout.
 
 **Milestone outcome:** The filesystem-only CLI meets its acceptance criteria, including concurrent access rejection, failed snapshot safety and recovery after simulated interruptions.
 
-### 3. Docker Compose integration
+### Deferred. Docker Compose integration
 
 Add an optional adapter around the Compose CLI. Derive project identity from the stable instance ID, persist the actual startup configuration privately, and integrate infrastructure lifecycle with open and close. Provide declared and live infrastructure inspection, preserve named volumes on normal close and support confirmed removal of owned volumes and incognito resources.
 
 **Milestone outcome:** Compose-backed boxes can be opened, inspected and closed safely, and ordinary workspace operations work independently of Docker availability.
 
-### 4. Terminal interface
+### 3. Terminal interface
 
-Build the Ratatui dashboard over the established library. Provide searchable namespace and flat views, overview, files, infrastructure and log tabs, template management and lifecycle actions with confirmations. Use on-demand refresh and background workers for expensive operations.
+Begin after the core CLI has been validated with the user. Build the Ratatui dashboard over the established library. Provide searchable namespace and flat views, overview, files, infrastructure and log tabs, template management and lifecycle actions with confirmations. Use on-demand refresh and background workers for expensive operations.
 
 **Milestone outcome:** CLI and TUI expose consistent operations, validation, status and size measurements through the same engine.
 
-### 5. Release validation
+### 4. Release validation
 
 Run the full acceptance suite against isolated temporary data stores and working directories, including real Git repositories and optional Compose integration tests. Measure startup, materialization and close times, and persistent space savings across representative Go and Node/TypeScript projects. Resolve issues found through daily use before considering further optimization.
 
