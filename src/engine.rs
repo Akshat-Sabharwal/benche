@@ -38,7 +38,7 @@ impl Engine {
             let canonical = fs::canonicalize(&root)?;
             ensure!(
                 canonical.parent().is_some()
-                    && std::env::var_os("HOME").is_none_or(|home| canonical != PathBuf::from(home)),
+                    && std::env::var_os("HOME").is_none_or(|home| canonical != home),
                 "unsafe data directory"
             );
         }
@@ -51,6 +51,15 @@ impl Engine {
             private_dir(&engine.root.join(dir))?;
         }
         if !engine.registry_path().exists() {
+            ensure!(
+                fs::read_dir(engine.root.join("instances"))?
+                    .next()
+                    .is_none()
+                    && fs::read_dir(engine.root.join("templates"))?
+                        .next()
+                        .is_none(),
+                "registry is missing from an existing data store; preserve the data for recovery"
+            );
             engine.save_registry(&Registry::default())?;
         }
         engine.registry()?;
@@ -75,6 +84,21 @@ impl Engine {
     fn registry(&self) -> Result<Registry> {
         let registry: Registry = read_json(&self.registry_path())?;
         check_version(registry.version)?;
+        ensure!(
+            registry
+                .instances
+                .values()
+                .all(|id| uuid::Uuid::parse_str(id).is_ok())
+                && registry
+                    .templates
+                    .iter()
+                    .all(|info| uuid::Uuid::parse_str(&info.id).is_ok())
+                && registry
+                    .sessions
+                    .keys()
+                    .all(|id| registry.instances.values().any(|value| value == id)),
+            "invalid registry identities"
+        );
         Ok(registry)
     }
     fn save_registry(&self, registry: &Registry) -> Result<()> {
@@ -99,6 +123,12 @@ impl Engine {
         let instance: Instance = read_json(&self.instance_dir(id).join("metadata.json"))?;
         check_version(instance.version)?;
         ensure!(instance.id == id, "instance identity mismatch");
+        ensure!(
+            uuid::Uuid::parse_str(&instance.generation).is_ok()
+                && (instance.template_id == "empty"
+                    || uuid::Uuid::parse_str(&instance.template_id).is_ok()),
+            "invalid instance references"
+        );
         Ok(instance)
     }
     fn save_instance(&self, instance: &Instance) -> Result<()> {
@@ -111,6 +141,10 @@ impl Engine {
         self.read_generation(&instance.id, &instance.generation)
     }
     fn read_generation(&self, id: &str, generation: &str) -> Result<Generation> {
+        ensure!(
+            uuid::Uuid::parse_str(generation).is_ok(),
+            "invalid generation identity"
+        );
         let data: Generation = read_json(&self.generation_path(id, generation))?;
         check_version(data.version)?;
         Ok(data)
@@ -199,6 +233,7 @@ impl Engine {
             .map(|info| info.revision)
             .max()
             .unwrap_or(0)
+            .max(registry.template_revisions.get(name).copied().unwrap_or(0))
             + 1;
         let info = TemplateInfo {
             name: name.into(),
@@ -248,6 +283,7 @@ impl Engine {
         )?;
         fs::rename(temp.path(), self.template_dir(&info.id))?;
         sync_dir(&self.root.join("templates"))?;
+        registry.template_revisions.insert(name.into(), revision);
         registry.templates.push(info.clone());
         self.save_registry(&registry)?;
         Ok(info)
@@ -271,6 +307,11 @@ impl Engine {
                 "template revision is in use"
             );
         }
+        let last_revision = registry
+            .template_revisions
+            .entry(template.name.clone())
+            .or_default();
+        *last_revision = (*last_revision).max(template.revision);
         registry.templates.retain(|info| info.id != template.id);
         self.save_registry(&registry)?;
         fs::remove_dir_all(self.template_dir(&template.id))?;
@@ -358,8 +399,7 @@ impl Engine {
         );
         let target = fs::canonicalize(target)?;
         ensure!(
-            target.parent().is_some()
-                && std::env::var_os("HOME").is_none_or(|home| target != PathBuf::from(home)),
+            target.parent().is_some() && std::env::var_os("HOME").is_none_or(|home| target != home),
             "unsafe workspace target"
         );
         ensure!(
@@ -607,6 +647,23 @@ impl Engine {
         let Phase::Cleaning { expected } = &session.phase else {
             bail!("no pending cleanup");
         };
+        if !instance.incognito {
+            let committed = self.generation(&instance)?;
+            ensure!(
+                committed.effective == filtered(expected, &instance.exclusions),
+                "committed snapshot does not match the session; working files preserved"
+            );
+            let baseline = self.template_manifest(&instance.template_id)?;
+            for (path, entry) in &committed.effective {
+                if let Entry::File { hash, size, .. } = entry {
+                    verify_content(
+                        &self.source(&instance, &baseline, path, entry)?,
+                        hash,
+                        *size,
+                    )?;
+                }
+            }
+        }
         tree::remove_verified(&session.target, expected, recovering)?;
         self.check_session(&session)?;
         // The registry is authoritative: an unregistered instance directory is never opened.
@@ -658,6 +715,7 @@ impl Engine {
         let mut registry = self.registry()?;
         let sessions = registry.sessions.clone();
         let mut messages = Vec::new();
+        let mut incomplete = false;
         for (id, session) in sessions {
             let name = registry
                 .instances
@@ -720,15 +778,50 @@ impl Engine {
                 match result {
                     Ok(()) => messages.push(format!("Recovered {name}")),
                     Err(error) => {
+                        incomplete = true;
                         messages.push(format!("{name}: recovery still required: {error:#}"))
                     }
                 }
             }
         }
+        // Closed instances may have abandoned generations after an interruption.
+        for id in registry.instances.values() {
+            if !registry.sessions.contains_key(id) {
+                self.cleanup_generations(&self.instance(id)?)?;
+            }
+        }
+        self.cleanup_orphans(&registry)?;
+        ensure!(!incomplete, "{}", messages.join("\n"));
         if messages.is_empty() {
             messages.push("No pending operations".into());
         }
         Ok(messages)
+    }
+
+    fn cleanup_orphans(&self, registry: &Registry) -> Result<()> {
+        for entry in fs::read_dir(self.root.join("instances"))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| {
+                uuid::Uuid::parse_str(name).is_ok()
+                    && !registry.instances.values().any(|id| id == name)
+            }) {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        for entry in fs::read_dir(self.root.join("templates"))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_str().is_some_and(|name| {
+                name.starts_with(".import-")
+                    || (uuid::Uuid::parse_str(name).is_ok()
+                        && !registry.templates.iter().any(|info| info.id == name))
+            }) {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        sync_dir(&self.root.join("instances"))?;
+        sync_dir(&self.root.join("templates"))
     }
 
     fn info(&self, registry: &Registry, name: &str, instance: &Instance) -> Result<InstanceInfo> {
@@ -759,6 +852,11 @@ impl Engine {
                 .sum(),
             incognito: instance.incognito,
             exclusions: instance.exclusions.clone(),
+            package_manager: registry
+                .templates
+                .iter()
+                .find(|template| template.id == instance.template_id)
+                .and_then(|template| template.package_manager.clone()),
         })
     }
     pub fn list(&self) -> Result<Vec<InstanceInfo>> {
@@ -938,13 +1036,23 @@ fn detect_package_manager(
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(directory.join("package.json"))?;
-    let package: serde_json::Value =
-        serde_json::from_reader(file).context("invalid package.json")?;
-    if let Some(manager) = package
-        .get("packageManager")
-        .and_then(serde_json::Value::as_str)
+    if let Ok(package) = serde_json::from_reader::<_, serde_json::Value>(file)
+        && let Some(manager) = package
+            .get("packageManager")
+            .and_then(serde_json::Value::as_str)
     {
         return Ok(Some(manager.into()));
+    }
+    for (lockfile, manager) in [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("package-lock.json", "npm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ] {
+        if entries.contains_key(lockfile) {
+            return Ok(Some(manager.into()));
+        }
     }
     Ok(Some("pnpm".into()))
 }

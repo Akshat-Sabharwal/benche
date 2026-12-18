@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use devbox::{Engine, InstanceInfo};
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::PathBuf,
 };
@@ -25,7 +26,10 @@ enum Command {
         open: bool,
         #[arg(long)]
         incognito: bool,
-        #[arg(long = "exclude")]
+        #[arg(
+            long = "exclude",
+            help = "Omit matching names or relative paths from saved workspaces (repeatable)"
+        )]
         exclusions: Vec<String>,
     },
     Open {
@@ -66,9 +70,15 @@ enum TemplateCommand {
     Add {
         name: String,
         directory: PathBuf,
-        #[arg(long = "exclude")]
+        #[arg(
+            long = "exclude",
+            help = "Omit matching names or relative paths from the template (repeatable)"
+        )]
         exclusions: Vec<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Package manager preference for Node templates (default: pnpm)"
+        )]
         package_manager: Option<String>,
     },
     Ls,
@@ -92,7 +102,28 @@ fn show(info: &InstanceInfo) {
         if info.incognito { ", incognito" } else { "" }
     );
     if !info.exclusions.is_empty() {
-        println!("  exclusions: {}", info.exclusions.join(", "));
+        println!("  excluded on reopen: {}", info.exclusions.join(", "));
+    }
+    if let Some(manager) = &info.package_manager {
+        println!("  package manager: {manager}");
+    }
+}
+
+fn show_tree(instances: &[InstanceInfo]) {
+    let mut shown_groups = BTreeSet::new();
+    for info in instances {
+        let parts: Vec<_> = info.name.split(':').collect();
+        for depth in 0..parts.len().saturating_sub(1) {
+            if shown_groups.insert(parts[..=depth].join(":")) {
+                println!("{}{}:", "  ".repeat(depth), parts[depth]);
+            }
+        }
+        println!(
+            "{}{} [{}]",
+            "  ".repeat(parts.len() - 1),
+            parts[parts.len() - 1],
+            info.state
+        );
     }
 }
 
@@ -133,15 +164,7 @@ fn main() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&instances)?);
             } else if tree {
-                for info in instances {
-                    let parts: Vec<_> = info.name.split(':').collect();
-                    println!(
-                        "{}{} [{}]",
-                        "  ".repeat(parts.len().saturating_sub(1)),
-                        info.name,
-                        info.state
-                    );
-                }
+                show_tree(&instances);
             } else {
                 for info in instances {
                     show(&info);
@@ -188,12 +211,25 @@ fn main() -> Result<()> {
                     "Added {} revision {} ({})",
                     template.name, template.revision, template.id
                 );
+                if let Some(manager) = &template.package_manager {
+                    println!("Package manager: {manager}");
+                }
+                if !template.exclusions.is_empty() {
+                    println!("Excluded paths: {}", template.exclusions.join(", "));
+                }
             }
             TemplateCommand::Ls => {
                 for template in engine.templates()? {
                     println!(
-                        "{} revision {}  {}  {} bytes",
-                        template.name, template.revision, template.id, template.logical_size
+                        "{} revision {}  {}  {} bytes{}",
+                        template.name,
+                        template.revision,
+                        template.id,
+                        template.logical_size,
+                        template
+                            .package_manager
+                            .as_ref()
+                            .map_or(String::new(), |manager| format!("  {manager}"))
                     );
                 }
             }

@@ -32,12 +32,15 @@ pub struct InstanceInfo {
     pub stored_size: u64,
     pub incognito: bool,
     pub exclusions: Vec<String>,
+    pub package_manager: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Registry {
     pub version: u32,
     pub templates: Vec<TemplateInfo>,
+    #[serde(default)]
+    pub template_revisions: BTreeMap<String, u64>,
     pub instances: BTreeMap<String, String>,
     pub sessions: BTreeMap<String, Session>,
 }
@@ -47,6 +50,7 @@ impl Default for Registry {
         Self {
             version: VERSION,
             templates: Vec::new(),
+            template_revisions: BTreeMap::new(),
             instances: BTreeMap::new(),
             sessions: BTreeMap::new(),
         }
