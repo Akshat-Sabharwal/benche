@@ -96,7 +96,11 @@ impl Engine {
                 && registry
                     .templates
                     .iter()
-                    .all(|info| uuid::Uuid::parse_str(&info.id).is_ok())
+                    .all(|info| uuid::Uuid::parse_str(&info.id).is_ok()
+                        && info
+                            .owner
+                            .as_ref()
+                            .is_none_or(|owner| registry.instances.values().any(|id| id == owner)))
                 && registry
                     .sessions
                     .keys()
@@ -180,6 +184,7 @@ impl Engine {
             logical_size: 0,
             exclusions: vec![],
             package_manager: None,
+            owner: None,
         }
     }
     fn resolve_template(registry: &Registry, name: &str) -> Result<TemplateInfo> {
@@ -202,10 +207,17 @@ impl Engine {
             .templates
             .iter()
             .filter(|info| {
-                info.name == base && revision.is_none_or(|version| info.revision == version)
+                info.owner.is_none()
+                    && info.name == base
+                    && revision.is_none_or(|version| info.revision == version)
             })
             .max_by_key(|info| info.revision)
-            .or_else(|| registry.templates.iter().find(|info| info.id == name))
+            .or_else(|| {
+                registry
+                    .templates
+                    .iter()
+                    .find(|info| info.owner.is_none() && info.id == name)
+            })
             .cloned()
             .with_context(|| format!("unknown template {name}"))
     }
@@ -227,26 +239,41 @@ impl Engine {
             "template directory overlaps Devspace storage"
         );
         let exclusions = normalize_exclusions(exclusions)?;
-        let baseline = tree::scan(&directory)?;
-        let entries = filtered(&baseline, &exclusions);
-        let package_manager = detect_package_manager(&directory, &entries, package_manager)?;
         let revision = registry
             .templates
             .iter()
-            .filter(|info| info.name == name)
+            .filter(|info| info.owner.is_none() && info.name == name)
             .map(|info| info.revision)
             .max()
             .unwrap_or(0)
             .max(registry.template_revisions.get(name).copied().unwrap_or(0))
             + 1;
-        let info = TemplateInfo {
-            name: name.into(),
-            id: id(),
-            revision,
-            logical_size: logical_size(&entries),
-            exclusions,
-            package_manager,
-        };
+        let info = self.capture_template(
+            &directory,
+            TemplateInfo {
+                name: name.into(),
+                id: id(),
+                revision,
+                logical_size: 0,
+                exclusions,
+                package_manager,
+                owner: None,
+            },
+        )?;
+        registry.template_revisions.insert(name.into(), revision);
+        registry.templates.push(info.clone());
+        self.save_registry(&registry)?;
+        Ok(info)
+    }
+
+    // Capture a complete baseline without modifying the source directory.
+    fn capture_template(&self, directory: &Path, mut info: TemplateInfo) -> Result<TemplateInfo> {
+        let identity = tree::identity(directory)?;
+        let baseline = tree::scan(directory)?;
+        let entries = filtered(&baseline, &info.exclusions);
+        info.logical_size = logical_size(&entries);
+        info.package_manager =
+            detect_package_manager(directory, &entries, info.package_manager.take())?;
         let temp = tempfile::Builder::new()
             .prefix(".import-")
             .tempdir_in(self.root.join("templates"))?;
@@ -256,7 +283,7 @@ impl Engine {
             if let Entry::File { hash, .. } = entry {
                 let blob = temp.path().join("blobs").join(hash);
                 if !blob.exists() {
-                    tree::copy_blob(&directory, path, entry, &blob)?;
+                    tree::copy_blob(directory, path, entry, &blob)?;
                 }
             }
         }
@@ -267,7 +294,7 @@ impl Engine {
             Ok(temp.path().join("blobs").join(hash))
         })?;
         ensure!(
-            tree::scan(&directory)? == baseline,
+            tree::identity(directory)? == identity && tree::scan(directory)? == baseline,
             "template source changed while importing"
         );
         fs::remove_dir_all(temp.path().join("blobs"))?;
@@ -287,15 +314,13 @@ impl Engine {
         )?;
         fs::rename(temp.path(), self.template_dir(&info.id))?;
         sync_dir(&self.root.join("templates"))?;
-        registry.template_revisions.insert(name.into(), revision);
-        registry.templates.push(info.clone());
-        self.save_registry(&registry)?;
         Ok(info)
     }
 
     pub fn templates(&self) -> Result<Vec<TemplateInfo>> {
         let _lock = self.lock()?;
         let mut templates = self.registry()?.templates;
+        templates.retain(|info| info.owner.is_none());
         templates.push(Self::empty_template());
         templates.sort_by(|a, b| (&a.name, a.revision).cmp(&(&b.name, b.revision)));
         Ok(templates)
@@ -338,7 +363,51 @@ impl Engine {
             !registry.instances.contains_key(name),
             "instance {name} already exists"
         );
-        let template = Self::resolve_template(&registry, template.unwrap_or("empty"))?;
+        let target = if open || incognito {
+            Some(self.validate_target(&registry, target)?)
+        } else {
+            None
+        };
+        let instance_id = id();
+        let mut adopted_session = None;
+        let adopt = match &target {
+            Some(directory) => fs::read_dir(directory)?.next().transpose()?.is_some(),
+            None => false,
+        };
+        let template = if adopt {
+            let directory = target.as_ref().context("missing adoption directory")?;
+            ensure!(
+                template.is_none(),
+                "adopting a non-empty directory uses its existing files as the baseline; omit --template"
+            );
+            ensure!(
+                !incognito,
+                "cannot adopt a non-empty directory into an incognito instance"
+            );
+            let session = Session {
+                identity: tree::identity(directory)?,
+                target: directory.clone(),
+                phase: Phase::Open,
+            };
+            let info = self.capture_template(
+                directory,
+                TemplateInfo {
+                    name: name.into(),
+                    id: id(),
+                    revision: 1,
+                    logical_size: 0,
+                    exclusions: normalize_exclusions(exclusions.clone())?,
+                    package_manager: None,
+                    owner: Some(instance_id.clone()),
+                },
+            )?;
+            self.check_session(&session)?;
+            registry.templates.push(info.clone());
+            adopted_session = Some(session);
+            info
+        } else {
+            Self::resolve_template(&registry, template.unwrap_or("empty"))?
+        };
         let exclusions = normalize_exclusions(
             template
                 .exclusions
@@ -347,14 +416,9 @@ impl Engine {
                 .chain(exclusions)
                 .collect(),
         )?;
-        let target = if open || incognito {
-            Some(self.validate_target(&registry, target)?)
-        } else {
-            None
-        };
         let instance = Instance {
             version: VERSION,
-            id: id(),
+            id: instance_id,
             template_id: template.id.clone(),
             template_name: template.name,
             template_revision: template.revision,
@@ -380,9 +444,19 @@ impl Engine {
         self.save_instance(&instance)?;
         sync_dir(&self.root.join("instances"))?;
         registry.instances.insert(name.into(), instance.id.clone());
+        if let Some(session) = &adopted_session {
+            // The baseline and instance records are durable before we register the
+            // existing directory as open. There is no materialization or deletion.
+            self.check_session(session)?;
+            registry
+                .sessions
+                .insert(instance.id.clone(), session.clone());
+        }
         self.save_registry(&registry)?;
         self.log(&instance.id, "create", name)?;
-        if let Some(target) = target {
+        if let Some(session) = adopted_session {
+            self.log(&instance.id, "adopt", &session.target.display().to_string())?;
+        } else if let Some(target) = target {
             self.open_locked(&mut registry, &instance, target)?;
         }
         self.info(&registry, name, &instance)
@@ -409,10 +483,6 @@ impl Engine {
         ensure!(
             !target.starts_with(&self.root) && !self.root.starts_with(&target),
             "target overlaps Devspace storage"
-        );
-        ensure!(
-            fs::read_dir(&target)?.next().is_none(),
-            "target directory is not empty"
         );
         let identity = tree::identity(&target)?;
         for session in registry.sessions.values() {
@@ -462,6 +532,10 @@ impl Engine {
         ensure!(
             !registry.sessions.contains_key(&instance.id),
             "instance already has an active session"
+        );
+        ensure!(
+            fs::read_dir(&target)?.next().is_none(),
+            "target directory is not empty"
         );
         let session = Session {
             identity: tree::identity(&target)?,
@@ -833,6 +907,10 @@ impl Engine {
         let generation = self.generation(instance)?;
         let baseline = self.template_manifest(&instance.template_id)?;
         let session = registry.sessions.get(&instance.id);
+        let template = registry
+            .templates
+            .iter()
+            .find(|template| template.id == instance.template_id);
         let logical =
             if let Some(session) = session.filter(|session| matches!(session.phase, Phase::Open)) {
                 self.check_session(session)?;
@@ -857,11 +935,8 @@ impl Engine {
                 .sum(),
             incognito: instance.incognito,
             exclusions: instance.exclusions.clone(),
-            package_manager: registry
-                .templates
-                .iter()
-                .find(|template| template.id == instance.template_id)
-                .and_then(|template| template.package_manager.clone()),
+            package_manager: template.and_then(|template| template.package_manager.clone()),
+            adopted_baseline: template.is_some_and(|template| template.owner.is_some()),
         })
     }
     pub fn list(&self) -> Result<Vec<InstanceInfo>> {
@@ -904,9 +979,22 @@ impl Engine {
             "close the instance before removing it"
         );
         registry.instances.remove(name);
+        let private_baseline = registry
+            .templates
+            .iter()
+            .find(|template| template.owner.as_deref() == Some(&instance.id))
+            .map(|template| template.id.clone());
+        if let Some(id) = &private_baseline {
+            registry.templates.retain(|template| &template.id != id);
+        }
         self.save_registry(&registry)?;
         fs::remove_dir_all(self.instance_dir(&instance.id))?;
-        sync_dir(&self.root.join("instances"))
+        sync_dir(&self.root.join("instances"))?;
+        if let Some(id) = private_baseline {
+            remove_template_tree(&self.template_dir(&id))?;
+            sync_dir(&self.root.join("templates"))?;
+        }
+        Ok(())
     }
     fn log(&self, id: &str, event: &str, detail: &str) -> Result<()> {
         let mut log = OpenOptions::new()

@@ -126,6 +126,8 @@ For Node templates, record pnpm as the default package manager, respecting expli
 
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
+Creating and opening a normal instance in a non-empty directory without an explicit template captures an immutable, instance-owned baseline from the existing files. Register the original directory as open after the baseline is durable. The source files remain in place during adoption, and the instance-owned baseline is reclaimed when the instance is removed. Explicit exclusions apply to adopted baselines and future snapshots.
+
 ### Delta snapshots
 
 The storage mechanism is inspired by Git's content addressing and WAL replay but is not a Git repository or continuously captured write-ahead log.
@@ -239,13 +241,13 @@ devspace tui
 
 Semantics:
 
-- `create` registers a closed instance with an empty delta; `--open` opens it in CWD. `--incognito` implies opening it. Default to the empty template. `--up` is accepted by `create` only when it opens the box.
+- `create` registers a closed instance with an empty delta; `--open` opens it in CWD and adopts an existing non-empty directory as an instance-owned baseline when no template is selected. `--incognito` implies opening it in an empty directory. Default to the empty template for a new blank workspace. `--up` is accepted by `create` only when it opens the box.
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused; removing a closed instance requires confirmation unless explicitly bypassed. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
 - `inspect` exposes metadata, template, session state, stored delta size, logical file size and infra details.
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
 
-Export/import of existing projects can follow the core MVP. Export is a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
+Creating an instance from an existing project adopts the working directory. Export can follow the core MVP as a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
 
 ## Graphical TUI
 

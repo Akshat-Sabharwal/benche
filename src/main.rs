@@ -22,7 +22,10 @@ enum Command {
         name: String,
         #[arg(long)]
         template: Option<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Open immediately; without a template, adopt a non-empty current directory as the baseline"
+        )]
         open: bool,
         #[arg(long)]
         incognito: bool,
@@ -94,6 +97,9 @@ fn show(info: &InstanceInfo) {
     );
     if let Some(path) = &info.path {
         println!("  path: {}", path.display());
+    }
+    if info.adopted_baseline {
+        println!("  baseline: adopted directory");
     }
     println!(
         "  logical: {} bytes, stored: {} bytes{}",

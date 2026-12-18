@@ -44,6 +44,19 @@ devspace open systems:storage:kv-store --path ~/workbench
 
 Every close compares against the previous committed instance state. The latest effective manifest references template files and content-addressed instance blobs, preserving accumulated edits and deletions. Delta computation happens internally.
 
+## Adopt an existing project
+
+Open a terminal in an existing project directory and create an instance directly from its contents.
+
+```sh
+cd ~/projects/my-app
+devspace create projects:my-app --open --exclude node_modules
+```
+
+Devspace captures an immutable, instance-owned baseline and registers the existing directory as open. The files in the directory stay in place. Subsequent sessions preserve edits, new files and deletions, and `devspace close` saves the project before clearing the directory. Reopen it from any empty directory.
+
+The adopted baseline belongs to this instance and is removed when the closed instance is deleted. `devspace inspect` identifies adopted baselines. Omit `--template` and `--incognito` when adopting an existing directory.
+
 ## Templates
 
 ```sh

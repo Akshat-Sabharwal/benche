@@ -19,6 +19,8 @@ pub struct TemplateInfo {
     pub logical_size: u64,
     pub exclusions: Vec<String>,
     pub package_manager: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +35,7 @@ pub struct InstanceInfo {
     pub incognito: bool,
     pub exclusions: Vec<String>,
     pub package_manager: Option<String>,
+    pub adopted_baseline: bool,
 }
 
 #[derive(Serialize, Deserialize)]
