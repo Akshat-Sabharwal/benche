@@ -21,7 +21,7 @@ flowchart TD
 | Registry and storage | Versioned JSON, stable IDs, immutable template revisions, delta generations, session history and locking |
 | Filesystem and deltas | Scan, hash, compare and materialize trees, preserve supported metadata and verify cleanup |
 | Compose adapter | Optional infrastructure startup, inspection, teardown and resource ownership |
-| CLI | Command parsing, formatted tables, JSON output and shell completion |
+| CLI | Command parsing, compact listings, structured inspection, operation feedback, JSON output and shell completion |
 | TUI | Namespace navigation, instance details, actions and responsive operation feedback |
 
 Keep storage implementations concrete and use synchronous Rust filesystem operations. Introduce a worker for longer TUI operations when the interface is built.

@@ -1,10 +1,12 @@
 use crate::{
+    inspection::{self, WorkspaceDetails},
     store::*,
     tree::{self, Entry, Manifest},
 };
 use anyhow::{Context, Result, bail, ensure};
 use fs2::FileExt;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -1008,24 +1010,55 @@ impl Engine {
     fn info(&self, registry: &Registry, name: &str, instance: &Instance) -> Result<InstanceInfo> {
         let generation = self.generation(instance)?;
         let baseline = self.template_manifest(&instance.template_id)?;
+        let effective = self.effective_manifest(registry, instance, &generation.effective)?;
+        Ok(self.describe(
+            registry,
+            name,
+            instance,
+            &generation.effective,
+            &baseline,
+            logical_size(&effective),
+        ))
+    }
+
+    fn effective_manifest<'a>(
+        &self,
+        registry: &Registry,
+        instance: &Instance,
+        saved: &'a Manifest,
+    ) -> Result<Cow<'a, Manifest>> {
+        if let Some(session) = registry
+            .sessions
+            .get(&instance.id)
+            .filter(|session| matches!(session.phase, Phase::Open))
+        {
+            self.check_session(session)?;
+            Ok(Cow::Owned(filtered(
+                &tree::scan(&session.target)?,
+                &instance.exclusions,
+                &instance.inclusions,
+                instance.template_config,
+            )))
+        } else {
+            Ok(Cow::Borrowed(saved))
+        }
+    }
+
+    fn describe(
+        &self,
+        registry: &Registry,
+        name: &str,
+        instance: &Instance,
+        saved: &Manifest,
+        baseline: &Manifest,
+        logical: u64,
+    ) -> InstanceInfo {
         let session = registry.sessions.get(&instance.id);
         let template = registry
             .templates
             .iter()
             .find(|template| template.id == instance.template_id);
-        let logical =
-            if let Some(session) = session.filter(|session| matches!(session.phase, Phase::Open)) {
-                self.check_session(session)?;
-                logical_size(&filtered(
-                    &tree::scan(&session.target)?,
-                    &instance.exclusions,
-                    &instance.inclusions,
-                    instance.template_config,
-                ))
-            } else {
-                logical_size(&generation.effective)
-            };
-        Ok(InstanceInfo {
+        InstanceInfo {
             name: name.into(),
             id: instance.id.clone(),
             template: format!("{}@{}", instance.template_name, instance.template_revision),
@@ -1034,16 +1067,14 @@ impl Engine {
                 .into(),
             path: session.map(|session| session.target.clone()),
             logical_size: logical,
-            stored_size: stored_hashes(&generation.effective, &baseline)
-                .values()
-                .sum(),
+            stored_size: stored_hashes(saved, baseline).values().sum(),
             incognito: instance.incognito,
             exclusions: instance.exclusions.clone(),
             inclusions: instance.inclusions.clone(),
             package_manager: template.and_then(|template| template.package_manager.clone()),
             adopted_baseline: template.is_some_and(|template| template.owner.is_some()),
             template_config_excluded: instance.template_config,
-        })
+        }
     }
     pub fn list(&self) -> Result<Vec<InstanceInfo>> {
         let _lock = self.lock()?;
@@ -1058,6 +1089,108 @@ impl Engine {
         let _lock = self.lock()?;
         let registry = self.registry()?;
         self.info(&registry, name, &self.resolve_instance(&registry, name)?)
+    }
+
+    /// Summarize committed storage and session state without scanning every open tree.
+    pub fn list_overview(&self) -> Result<Vec<InstanceInfo>> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        registry
+            .instances
+            .iter()
+            .map(|(name, id)| {
+                let instance = self.instance(id)?;
+                let generation = self.generation(&instance)?;
+                let baseline = self.template_manifest(&instance.template_id)?;
+                Ok(self.describe(
+                    &registry,
+                    name,
+                    &instance,
+                    &generation.effective,
+                    &baseline,
+                    logical_size(&generation.effective),
+                ))
+            })
+            .collect()
+    }
+
+    /// Inspect the effective file tree, declared infrastructure and recent history.
+    pub fn inspect_details(&self, name: &str) -> Result<WorkspaceDetails> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        let generation = self.generation(&instance)?;
+        let baseline = self.template_manifest(&instance.template_id)?;
+        let effective = self.effective_manifest(&registry, &instance, &generation.effective)?;
+        let info = self.describe(
+            &registry,
+            name,
+            &instance,
+            &generation.effective,
+            &baseline,
+            logical_size(&effective),
+        );
+        let applicable_baseline = filtered(
+            &baseline,
+            &instance.exclusions,
+            &instance.inclusions,
+            instance.template_config,
+        );
+        let files = inspection::file_details(&applicable_baseline, &effective);
+        let compose_file = [
+            "compose.yaml",
+            "compose.yml",
+            "docker-compose.yaml",
+            "docker-compose.yml",
+        ]
+        .into_iter()
+        .find(|path| effective.contains_key(*path));
+        let compose_content = compose_file.map(|path| {
+            let entry = effective.get(path).context("missing Compose declaration")?;
+            let Entry::File { hash, size, .. } = entry else {
+                bail!("Compose declaration must be a regular file");
+            };
+            let source = if let Some(session) = registry
+                .sessions
+                .get(&instance.id)
+                .filter(|session| matches!(session.phase, Phase::Open))
+            {
+                self.check_session(session)?;
+                session.target.join(path)
+            } else {
+                self.source(&instance, &baseline, path, entry)?
+            };
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(source)?;
+            ensure!(
+                file.metadata()?.is_file(),
+                "Compose declaration must be a regular file"
+            );
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            ensure!(
+                bytes.len() as u64 == *size && blake3::hash(&bytes).to_hex().as_str() == hash,
+                "Compose declaration changed during inspection"
+            );
+            String::from_utf8(bytes).context("Compose declaration is not UTF-8")
+        });
+        let infrastructure =
+            inspection::infrastructure(compose_file.map(str::to_owned), compose_content);
+        let history = inspection::history(&self.instance_dir(&instance.id).join("sessions.jsonl"))?;
+        let description = registry
+            .templates
+            .iter()
+            .find(|template| template.id == instance.template_id)
+            .and_then(|template| template.description.clone());
+        Ok(WorkspaceDetails {
+            info,
+            files,
+            infrastructure,
+            history,
+            description,
+        })
     }
     pub fn rename(&self, name: &str, new_name: &str) -> Result<InstanceInfo> {
         validate_name(new_name)?;

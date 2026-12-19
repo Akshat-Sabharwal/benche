@@ -174,9 +174,20 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let data = root.join("data");
-    let script = ok(&data, root, &["completions", "zsh"]);
+    let script = Command::new(env!("CARGO_BIN_EXE_devspace"))
+        .env("DEVSPACE_COMPLETE", "zsh")
+        .env("DEVSPACE_DATA_DIR", &data)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        script.status.success(),
+        "{}",
+        String::from_utf8_lossy(&script.stderr)
+    );
     assert!(String::from_utf8_lossy(&script.stdout).contains("#compdef devspace"));
     assert!(!data.exists());
+    assert!(!String::from_utf8_lossy(&ok(&data, root, &["--help"]).stdout).contains("completions"));
     ok(&data, root, &["create", "projects:alpha"]);
     let out = Command::new(env!("CARGO_BIN_EXE_devspace"))
         .env("DEVSPACE_COMPLETE", "zsh")

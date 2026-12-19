@@ -231,14 +231,13 @@ devspace create <name> [--template <template>] [--open] [--up] [--incognito] [--
 devspace open <name> [--up] [--path <empty-dir>]
 devspace close
 devspace ls [--tree] [--json]
-devspace inspect <name> [--json]
+devspace inspect <name> [--view <overview|files|services|config|history|summary>] [--json]
 devspace rename <name> <new-name>
 devspace rm <name> [--volumes]
 devspace recover
 devspace template add <name> <src-dir> [--exclude <path>]... [--package-manager <name>]
 devspace template ls
 devspace template rm <name-or-revision>
-devspace completions <shell>
 devspace tui
 ```
 
@@ -247,9 +246,9 @@ Semantics:
 - `create` registers a closed instance with an empty delta; `--open` opens it in CWD and adopts an existing non-empty directory as an instance-owned baseline when no template is selected. `--incognito` implies opening it in an empty directory. Default to the empty template for a new blank workspace. `--up` is accepted by `create` only when it opens the box.
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
-- `inspect` exposes metadata, template, session state, stored delta size, logical file size and infra details.
+- `inspect` exposes an overview, the effective file tree and changes, declared infrastructure, configuration and recent session history. Focused views expose detail without crowding the default CLI output.
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
-- Human-readable listings and details use compact tables. Shell completion supports commands, options and names from the local registry.
+- Human-readable listings use minimal aligned columns. Inspection uses structured sections, and lifecycle actions display progress and concise success messages. Shell completion is registered through the shell integration and supports commands, options and names from the local registry.
 
 Creating an instance from an existing project adopts the working directory. Export can follow the core MVP as a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
 

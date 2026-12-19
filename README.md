@@ -75,7 +75,7 @@ devspace template add node ~/templates/node-project --exclude node_modules
 devspace template add node-npm ~/templates/node-project --package-manager npm
 ```
 
-The package manager preference appears in template listings and instance inspection. Devspace preserves the imported project files and package-manager configuration. The repository declares pnpm as a dependency for template tooling, and dependency installation in a workspace is an ordinary developer operation.
+The package manager preference appears in the configuration section of instance inspection. Devspace preserves the imported project files and package-manager configuration. The repository declares pnpm as a dependency for template tooling, and dependency installation in a workspace is an ordinary developer operation.
 
 ### Template configuration
 
@@ -114,6 +114,10 @@ devspace ls
 devspace ls --tree
 devspace ls --json
 devspace inspect systems:storage:kv-store
+devspace inspect systems:storage:kv-store --view files
+devspace inspect systems:storage:kv-store --view services
+devspace inspect systems:storage:kv-store --view config
+devspace inspect systems:storage:kv-store --view history
 devspace inspect systems:storage:kv-store --json
 devspace rename systems:storage:kv-store systems:storage:kv
 devspace rm systems:storage:kv
@@ -121,21 +125,23 @@ devspace rm systems:storage:kv
 
 The `rm` command removes a closed instance immediately. An open instance must be closed first.
 
+`ls` shows a borderless summary of workspace names, status, template, stored delta and location. `inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
+
 ## Shell completion
 
-Generate completions for your shell, including command names, flags, workspaces and template revisions.
+Shell completion supports command names, flags, inspection views, workspaces and template revisions. Use Tab after the command or partial argument.
 
 ```sh
-devspace completions zsh
+devspace open <TAB>
 ```
 
-If `~/.zsh/completions` is part of your Zsh completion path, install the generated function there and restart your shell.
+For Zsh, enable completion in your shell initialization with the shell registration protocol.
 
 ```sh
-devspace completions zsh > ~/.zsh/completions/_devspace
+eval "$(DEVSPACE_COMPLETE=zsh devspace)"
 ```
 
-For an existing Zsh session, run `autoload -Uz _devspace; compdef _devspace devspace`. The generator also supports Bash, Fish, Elvish and PowerShell.
+If an `_devspace` function is already installed in your Zsh completion path, it continues to work with the current command definitions. The registration protocol also supports Bash, Fish, Elvish and PowerShell.
 
 ## Temporary projects
 
