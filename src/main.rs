@@ -128,6 +128,12 @@ enum TemplateCommand {
         )]
         package_manager: Option<String>,
     },
+    /// Save the current open project's files as a new template revision.
+    Checkpoint {
+        /// Name for the reusable template.
+        #[arg(value_name = "name", add = ArgValueCompleter::new(complete_template_names))]
+        name: String,
+    },
     /// List available template revisions and policies.
     Ls,
     /// Remove an unused template revision.
@@ -162,6 +168,19 @@ fn complete_templates(current: &OsStr) -> Vec<CompletionCandidate> {
         return vec![];
     };
     matching_candidates(templates, current)
+}
+
+fn complete_template_names(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok((_, templates)) = Engine::completion_names(completion_data_dir()) else {
+        return vec![];
+    };
+    matching_candidates(
+        templates
+            .into_iter()
+            .filter(|name| name != "empty" && !name.contains('@'))
+            .collect(),
+        current,
+    )
 }
 
 fn matching_candidates(names: Vec<String>, current: &OsStr) -> Vec<CompletionCandidate> {
@@ -316,6 +335,17 @@ fn run() -> Result<()> {
                 })?;
                 output::success(
                     "Added template",
+                    &format!("{}@{}", template.name, template.revision),
+                    Some(&output::size(template.logical_size)),
+                );
+            }
+            TemplateCommand::Checkpoint { name } => {
+                let target = std::env::current_dir()?;
+                let template = output::progress(format!("Capturing {name}…"), || {
+                    engine.template_checkpoint(&name, &target)
+                })?;
+                output::success(
+                    "Checkpoint captured",
                     &format!("{}@{}", template.name, template.revision),
                     Some(&output::size(template.logical_size)),
                 );

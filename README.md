@@ -62,11 +62,24 @@ The adopted baseline belongs to this instance and is removed when the closed ins
 ```sh
 devspace template ls
 devspace template add rust ~/templates/rust-project
+devspace template checkpoint rust
 devspace create experiments:parser --template rust@1
 devspace template rm rust@1
 ```
 
 Importing a template name again creates a new immutable revision. Existing instances retain their original revision. A revision referenced by an instance cannot be removed. The default template is `empty`.
+
+### Checkpoint an open workspace
+
+From the root of your currently open workspace, save your editor changes and capture a reusable template revision.
+
+```sh
+devspace template checkpoint my-starter
+```
+
+The checkpoint captures the current files, including changes from earlier sessions, and keeps the workspace open. Create another instance with `devspace create new-project --template my-starter`. Repeating the checkpoint under the same name creates a new immutable revision, and explicit revision selectors such as `my-starter@1` remain available.
+
+If the working directory contains `config.devspace.yaml`, the checkpoint uses that configuration. Otherwise it inherits the current workspace's inclusion and exclusion policy and template package-manager preference. The configuration file stays in the source directory and is stored separately from the new template's project files.
 
 For Node templates, Devspace records pnpm as the default package manager, respects an existing `packageManager` declaration or lockfile, and accepts an explicit override.
 
@@ -79,7 +92,7 @@ The package manager preference appears in the configuration section of instance 
 
 ### Template configuration
 
-Place an optional `devspace.yaml` file at the root of the template source directory.
+Place an optional `config.devspace.yaml` file at the root of the template source directory. Existing `devspace.yaml` configurations are also supported for compatibility, with `config.devspace.yaml` taking precedence.
 
 ```yaml
 version: 1

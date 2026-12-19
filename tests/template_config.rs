@@ -53,11 +53,11 @@ inclusions:
   - src/deep/main.rs
   - src/shared
   - package.json
-  - devspace.yaml
+  - config.devspace.yaml
 exclusions:
   - src/shared/ignore
 "#;
-    fs::write(source.join("devspace.yaml"), config).unwrap();
+    fs::write(source.join("config.devspace.yaml"), config).unwrap();
     ok(
         &data,
         root,
@@ -66,7 +66,7 @@ exclusions:
     let listed = ok(&data, root, &["template", "ls"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("Example starter"));
     assert_eq!(
-        fs::read_to_string(source.join("devspace.yaml")).unwrap(),
+        fs::read_to_string(source.join("config.devspace.yaml")).unwrap(),
         config
     );
     let imported = fs::read_dir(data.join("templates"))
@@ -75,8 +75,8 @@ exclusions:
         .unwrap()
         .unwrap()
         .path();
-    assert!(imported.join("devspace.yaml").is_file());
-    assert!(!imported.join("tree/devspace.yaml").exists());
+    assert!(imported.join("config.devspace.yaml").is_file());
+    assert!(!imported.join("tree/config.devspace.yaml").exists());
     ok(
         &data,
         &work,
@@ -90,14 +90,18 @@ exclusions:
     assert!(work.join("src/shared/keep").exists());
     assert!(!work.join("src/shared/ignore").exists());
     assert!(!work.join("src/deep/extra.rs").exists());
-    assert!(!work.join("devspace.yaml").exists());
+    assert!(!work.join("config.devspace.yaml").exists());
     fs::write(work.join("src/deep/main.rs"), b"edited").unwrap();
     fs::write(work.join("src/shared/new"), b"saved").unwrap();
     fs::write(work.join("unlisted"), b"discarded").unwrap();
-    fs::write(work.join("devspace.yaml"), b"template only").unwrap();
+    fs::write(work.join("config.devspace.yaml"), b"template only").unwrap();
     ok(&data, &work, &["close"]);
 
-    fs::write(source.join("devspace.yaml"), "package_manager: npm\n").unwrap();
+    fs::write(
+        source.join("config.devspace.yaml"),
+        "package_manager: npm\n",
+    )
+    .unwrap();
     ok(
         &data,
         root,
@@ -117,7 +121,7 @@ exclusions:
     assert_eq!(fs::read(work.join("src/deep/main.rs")).unwrap(), b"edited");
     assert_eq!(fs::read(work.join("src/shared/new")).unwrap(), b"saved");
     assert!(!work.join("unlisted").exists());
-    assert!(!work.join("devspace.yaml").exists());
+    assert!(!work.join("config.devspace.yaml").exists());
     ok(&data, &work, &["close"]);
 }
 
@@ -131,13 +135,13 @@ fn empty_inclusions_preserve_all_nonexcluded_files_and_invalid_config_fails() {
     fs::create_dir_all(source.join("nested")).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(
-        source.join("nested/devspace.yaml"),
+        source.join("nested/config.devspace.yaml"),
         b"ordinary project data",
     )
     .unwrap();
     fs::write(source.join("plain"), b"keep").unwrap();
     fs::write(source.join("skip"), b"discard").unwrap();
-    fs::write(source.join("devspace.yaml"), "exclusions: [skip]\n").unwrap();
+    fs::write(source.join("config.devspace.yaml"), "exclusions: [skip]\n").unwrap();
     ok(
         &data,
         root,
@@ -149,11 +153,11 @@ fn empty_inclusions_preserve_all_nonexcluded_files_and_invalid_config_fails() {
         &["create", "box", "--template", "all", "--open"],
     );
     assert!(work.join("plain").exists());
-    assert!(work.join("nested/devspace.yaml").exists());
+    assert!(work.join("nested/config.devspace.yaml").exists());
     assert!(!work.join("skip").exists());
-    assert!(!work.join("devspace.yaml").exists());
+    assert!(!work.join("config.devspace.yaml").exists());
     ok(&data, &work, &["close"]);
-    fs::write(source.join("devspace.yaml"), "exclusions: [\n").unwrap();
+    fs::write(source.join("config.devspace.yaml"), "exclusions: [\n").unwrap();
     let out = run(
         &data,
         root,

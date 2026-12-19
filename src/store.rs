@@ -10,7 +10,8 @@ use std::{
 };
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const TEMPLATE_CONFIG: &str = "devspace.yaml";
+pub(crate) const TEMPLATE_CONFIG: &str = "config.devspace.yaml";
+pub(crate) const LEGACY_TEMPLATE_CONFIG: &str = "devspace.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateInfo {

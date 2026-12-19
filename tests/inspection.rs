@@ -33,7 +33,7 @@ fn inspection_exposes_actual_files_services_config_and_history() {
     fs::create_dir_all(source.join("src")).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(
-        source.join("devspace.yaml"),
+        source.join("config.devspace.yaml"),
         "description: API starter\npackage_manager: pnpm\nexclusions: [node_modules]\n",
     )
     .unwrap();

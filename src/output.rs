@@ -667,7 +667,7 @@ fn config(details: &WorkspaceDetails, full: bool) {
     );
     property("Exclusions", &compact_paths(&info.exclusions, full, "-"));
     if info.template_config_excluded && full {
-        property("Source", "devspace.yaml · template revision");
+        property("Source", "config.devspace.yaml · template revision");
     }
 }
 

@@ -264,16 +264,69 @@ impl Engine {
         exclusions: Vec<String>,
         package_manager: Option<String>,
     ) -> Result<TemplateInfo> {
-        validate_name(name)?;
-        ensure!(name != "empty", "empty is a reserved template name");
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
         let directory = fs::canonicalize(directory)?;
+        let info = self.capture_template(
+            &directory,
+            Self::new_template_revision(&registry, name, exclusions, package_manager)?,
+            None,
+        )?;
+        self.publish_template(&mut registry, &info)?;
+        Ok(info)
+    }
+
+    /// Capture a reusable template from the saved files in the active workspace.
+    pub fn template_checkpoint(&self, name: &str, target: &Path) -> Result<TemplateInfo> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let directory = fs::canonicalize(target)?;
+        let (instance_id, session) = registry
+            .sessions
+            .iter()
+            .find(|(_, session)| session.target == directory)
+            .map(|(id, session)| (id.clone(), session.clone()))
+            .context("run template checkpoint from the root of an open workspace")?;
         ensure!(
-            !directory.starts_with(&self.root) && !self.root.starts_with(&directory),
-            "template directory overlaps Devspace storage"
+            matches!(session.phase, Phase::Open),
+            "workspace has an interrupted operation; run devspace recover first"
         );
-        let exclusions = normalize_paths(exclusions)?;
+        self.check_session(&session)?;
+        let instance = self.instance(&instance_id)?;
+        let template = registry
+            .templates
+            .iter()
+            .find(|template| template.id == instance.template_id);
+        let fallback = TemplateConfig {
+            version: VERSION,
+            description: template.and_then(|template| template.description.clone()),
+            package_manager: template.and_then(|template| template.package_manager.clone()),
+            exclusions: instance.exclusions.clone(),
+            inclusions: instance.inclusions.clone(),
+        };
+        let info = self.capture_template(
+            &directory,
+            Self::new_template_revision(&registry, name, vec![], None)?,
+            Some(fallback),
+        )?;
+        self.check_session(&session)?;
+        self.publish_template(&mut registry, &info)?;
+        self.log(
+            &instance_id,
+            "checkpoint",
+            &format!("{}@{}", info.name, info.revision),
+        )?;
+        Ok(info)
+    }
+
+    fn new_template_revision(
+        registry: &Registry,
+        name: &str,
+        exclusions: Vec<String>,
+        package_manager: Option<String>,
+    ) -> Result<TemplateInfo> {
+        validate_name(name)?;
+        ensure!(name != "empty", "empty is a reserved template name");
         let revision = registry
             .templates
             .iter()
@@ -283,33 +336,45 @@ impl Engine {
             .unwrap_or(0)
             .max(registry.template_revisions.get(name).copied().unwrap_or(0))
             + 1;
-        let info = self.capture_template(
-            &directory,
-            TemplateInfo {
-                name: name.into(),
-                id: id(),
-                revision,
-                logical_size: 0,
-                exclusions,
-                inclusions: vec![],
-                package_manager,
-                description: None,
-                template_config: true,
-                owner: None,
-            },
-        )?;
-        registry.template_revisions.insert(name.into(), revision);
+        Ok(TemplateInfo {
+            name: name.into(),
+            id: id(),
+            revision,
+            logical_size: 0,
+            exclusions: normalize_paths(exclusions)?,
+            inclusions: vec![],
+            package_manager,
+            description: None,
+            template_config: true,
+            owner: None,
+        })
+    }
+
+    fn publish_template(&self, registry: &mut Registry, info: &TemplateInfo) -> Result<()> {
+        registry
+            .template_revisions
+            .insert(info.name.clone(), info.revision);
         registry.templates.push(info.clone());
-        self.save_registry(&registry)?;
-        Ok(info)
+        self.save_registry(registry)
     }
 
     // Capture a complete baseline without modifying the source directory.
-    fn capture_template(&self, directory: &Path, mut info: TemplateInfo) -> Result<TemplateInfo> {
+    fn capture_template(
+        &self,
+        directory: &Path,
+        mut info: TemplateInfo,
+        fallback: Option<TemplateConfig>,
+    ) -> Result<TemplateInfo> {
+        ensure!(
+            !directory.starts_with(&self.root) && !self.root.starts_with(directory),
+            "template directory overlaps Devspace storage"
+        );
         let identity = tree::identity(directory)?;
         let baseline = tree::scan(directory)?;
         if info.template_config {
-            let config = read_template_config(directory, &baseline)?;
+            let config = read_template_config(directory, &baseline)?
+                .or(fallback)
+                .unwrap_or_default();
             info.exclusions = normalize_paths(
                 config
                     .exclusions
@@ -476,6 +541,7 @@ impl Engine {
                     template_config: false,
                     owner: Some(instance_id.clone()),
                 },
+                None,
             )?;
             self.check_session(&session)?;
             registry.templates.push(info.clone());
@@ -1299,32 +1365,35 @@ fn normalize_paths(paths: Vec<String>) -> Result<Vec<String>> {
     }
     Ok(result.into_iter().collect())
 }
-fn read_template_config(directory: &Path, baseline: &Manifest) -> Result<TemplateConfig> {
-    let Some(entry) = baseline.get(TEMPLATE_CONFIG) else {
-        return Ok(TemplateConfig::default());
+fn read_template_config(directory: &Path, baseline: &Manifest) -> Result<Option<TemplateConfig>> {
+    let Some((filename, entry)) = [TEMPLATE_CONFIG, LEGACY_TEMPLATE_CONFIG]
+        .into_iter()
+        .find_map(|filename| baseline.get(filename).map(|entry| (filename, entry)))
+    else {
+        return Ok(None);
     };
     let Entry::File { hash, size, .. } = entry else {
-        bail!("{TEMPLATE_CONFIG} must be a regular file");
+        bail!("{filename} must be a regular file");
     };
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join(TEMPLATE_CONFIG))?;
+        .open(directory.join(filename))?;
     ensure!(
         file.metadata()?.is_file(),
-        "{TEMPLATE_CONFIG} must be a regular file"
+        "{filename} must be a regular file"
     );
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 == *size && blake3::hash(&bytes).to_hex().as_str() == hash,
-        "{TEMPLATE_CONFIG} changed during import"
+        "{filename} changed during import"
     );
     let config = serde_yaml_ng::from_slice::<Option<TemplateConfig>>(&bytes)
-        .with_context(|| format!("invalid template configuration in {TEMPLATE_CONFIG}"))?
+        .with_context(|| format!("invalid template configuration in {filename}"))?
         .unwrap_or_default();
     check_version(config.version)?;
-    Ok(config)
+    Ok(Some(config))
 }
 
 fn matches_path(pattern: &str, path: &str) -> bool {
@@ -1346,7 +1415,16 @@ fn filtered(
 ) -> Manifest {
     let mut selected = Manifest::new();
     for (path, entry) in manifest {
-        if omit_config && (path == TEMPLATE_CONFIG || path.starts_with("devspace.yaml/")) {
+        if omit_config
+            && [TEMPLATE_CONFIG, LEGACY_TEMPLATE_CONFIG]
+                .iter()
+                .any(|name| {
+                    path == *name
+                        || path
+                            .strip_prefix(name)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+        {
             continue;
         }
         if exclusions.iter().any(|pattern| matches_path(pattern, path)) {
