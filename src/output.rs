@@ -245,6 +245,18 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
         return;
     }
     let mut list = columns(&["Workspace", "Status", "Template", "Delta", "Location"]);
+    let padding = if io::stdout().is_terminal()
+        && crossterm::terminal::size().is_ok_and(|(width, _)| width < 80)
+    {
+        4
+    } else {
+        6
+    };
+    for index in 0..4 {
+        if let Some(column) = list.column_mut(index) {
+            column.set_padding((1, padding));
+        }
+    }
     if tree {
         let hierarchy = WorkspaceTree::new(instances, scope);
         for row in hierarchy.rows(None) {

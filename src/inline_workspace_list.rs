@@ -9,7 +9,7 @@ use crossterm::event::{
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Cell, Paragraph, Row, Table},
 };
@@ -50,7 +50,22 @@ fn table_row(row: &WorkspaceRow<'_, '_>, expanded: &HashSet<&str>, selected: boo
     } else {
         "▸ "
     };
-    let name = format!(" {}{arrow}{}", "  ".repeat(row.depth), row.node.label);
+    let name = Line::from(vec![
+        Span::styled(
+            if selected { "› " } else { "  " },
+            accent(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  ".repeat(row.depth)),
+        Span::styled(arrow, accent(ACCENT)),
+        Span::styled(
+            row.node.label.clone(),
+            if row.node.children.is_empty() {
+                Style::default()
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            },
+        ),
+    ]);
     let (status, status_style) = status(row);
     let (template, delta, location) = row.node.workspace.map_or_else(
         || ("-".into(), "-".into(), "-".into()),
@@ -68,37 +83,30 @@ fn table_row(row: &WorkspaceRow<'_, '_>, expanded: &HashSet<&str>, selected: boo
             )
         },
     );
-    let style = if selected {
-        if output::styled() {
-            Style::default()
-                .bg(PRIMARY.tui())
-                .fg(Color::Black)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().add_modifier(Modifier::REVERSED)
-        }
-    } else {
-        Style::default()
-    };
-    let name_style = if row.node.children.is_empty() {
-        Style::default()
-    } else {
-        accent(ACCENT).add_modifier(Modifier::BOLD)
-    };
     Row::new([
-        Cell::from(name).style(if selected { style } else { name_style }),
-        Cell::from(status).style(if selected { style } else { status_style }),
+        Cell::from(name),
+        Cell::from(status).style(status_style),
         Cell::from(template),
         Cell::from(delta),
         Cell::from(location),
     ])
-    .style(style)
 }
 
-fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16) -> [Constraint; 5] {
+fn column_spacing(width: u16) -> u16 {
+    if width >= 100 {
+        7
+    } else if width >= 75 {
+        5
+    } else {
+        3
+    }
+}
+
+fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16, spacing: u16) -> [Constraint; 5] {
+    let content_width = usize::from(width.saturating_sub(spacing * 4));
     let name = rows
         .iter()
-        .map(|row| 3 + row.depth * 2 + row.node.label.len())
+        .map(|row| 4 + row.depth * 2 + row.node.label.len())
         .max()
         .unwrap_or(9)
         .max(10);
@@ -123,10 +131,10 @@ fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16) -> [Constraint; 5] {
         .unwrap_or(5)
         .max(5);
     [
-        Constraint::Length(name.min(usize::from(width / 3)) as u16),
-        Constraint::Length(status_width.min(18) as u16),
-        Constraint::Length(template.min(usize::from(width / 4)) as u16),
-        Constraint::Length(delta.min(12) as u16),
+        Constraint::Length(name.min((content_width * 30 / 100).max(10)) as u16),
+        Constraint::Length(status_width.min((content_width / 5).clamp(6, 18)) as u16),
+        Constraint::Length(template.min((content_width * 22 / 100).max(8)) as u16),
+        Constraint::Length(delta.min((content_width * 13 / 100).clamp(5, 12)) as u16),
         Constraint::Fill(1),
     ]
 }
@@ -180,10 +188,11 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
                     .map(|(index, row)| table_row(row, &expanded, index == selected));
                 let headers = Row::new([" Workspace", "Status", "Template", "Delta", "Location"])
                     .style(accent(PRIMARY).add_modifier(Modifier::BOLD));
+                let spacing = column_spacing(area.width);
                 frame.render_widget(
-                    Table::new(rendered, widths(&all_rows, area.width))
+                    Table::new(rendered, widths(&all_rows, area.width, spacing))
                         .header(headers)
-                        .column_spacing(if area.width >= 80 { 4 } else { 2 }),
+                        .column_spacing(spacing),
                     table_area,
                 );
                 let path = visible
