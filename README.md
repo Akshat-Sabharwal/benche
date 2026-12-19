@@ -115,6 +115,8 @@ devspace ls --tree
 devspace ls --json
 devspace inspect systems:storage:kv-store
 devspace inspect systems:storage:kv-store --view files
+devspace inspect systems:storage:kv-store --view files --depth 0
+devspace inspect systems:storage:kv-store --view files --branch src --hide-excluded
 devspace inspect systems:storage:kv-store --view services
 devspace inspect systems:storage:kv-store --view config
 devspace inspect systems:storage:kv-store --view history
@@ -126,6 +128,8 @@ devspace rm systems:storage:kv
 The `rm` command removes a closed instance immediately. An open instance must be closed first.
 
 `ls` shows a borderless summary of workspace names, status, template, stored delta and location. `inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
+
+The Files view renders a hierarchical tree, collapsed after two directory levels by default. Use `--depth <n>` to expand more levels, `--depth 0` for all levels, or `--branch <relative-path>` to focus on a subtree. Known excluded entries are marked and collapsed by default. Pass `--hide-excluded` to omit them from the tree and its JSON file listing. Excluded files that have already been discarded are represented only when their paths are still known from the saved template baseline.
 
 ## Shell completion
 

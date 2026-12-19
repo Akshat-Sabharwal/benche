@@ -1027,20 +1027,28 @@ impl Engine {
         instance: &Instance,
         saved: &'a Manifest,
     ) -> Result<Cow<'a, Manifest>> {
-        if let Some(session) = registry
-            .sessions
-            .get(&instance.id)
-            .filter(|session| matches!(session.phase, Phase::Open))
-        {
-            self.check_session(session)?;
+        if let Some(live) = self.live_manifest(registry, instance)? {
             Ok(Cow::Owned(filtered(
-                &tree::scan(&session.target)?,
+                &live,
                 &instance.exclusions,
                 &instance.inclusions,
                 instance.template_config,
             )))
         } else {
             Ok(Cow::Borrowed(saved))
+        }
+    }
+
+    fn live_manifest(&self, registry: &Registry, instance: &Instance) -> Result<Option<Manifest>> {
+        if let Some(session) = registry
+            .sessions
+            .get(&instance.id)
+            .filter(|session| matches!(session.phase, Phase::Open))
+        {
+            self.check_session(session)?;
+            Ok(Some(tree::scan(&session.target)?))
+        } else {
+            Ok(None)
         }
     }
 
@@ -1121,7 +1129,16 @@ impl Engine {
         let instance = self.resolve_instance(&registry, name)?;
         let generation = self.generation(&instance)?;
         let baseline = self.template_manifest(&instance.template_id)?;
-        let effective = self.effective_manifest(&registry, &instance, &generation.effective)?;
+        let live = self.live_manifest(&registry, &instance)?;
+        let effective = match &live {
+            Some(manifest) => Cow::Owned(filtered(
+                manifest,
+                &instance.exclusions,
+                &instance.inclusions,
+                instance.template_config,
+            )),
+            None => Cow::Borrowed(&generation.effective),
+        };
         let info = self.describe(
             &registry,
             name,
@@ -1136,7 +1153,8 @@ impl Engine {
             &instance.inclusions,
             instance.template_config,
         );
-        let files = inspection::file_details(&applicable_baseline, &effective);
+        let files =
+            inspection::file_details(&applicable_baseline, &effective, &baseline, live.as_ref());
         let compose_file = [
             "compose.yaml",
             "compose.yml",

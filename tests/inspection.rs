@@ -102,11 +102,12 @@ networks:
     ] {
         assert!(summary.contains(fragment), "{summary}");
     }
-    assert!(!summary.contains('│'));
+    assert!(!summary.contains('┌'));
     let files = run(&data, root, &["inspect", "backend:api", "--view", "files"]);
     assert!(
         files.contains("+ new.txt")
-            && files.contains("~ src/main.ts")
+            && files.contains("src/")
+            && files.contains("~ main.ts")
             && files.contains("- old.txt")
     );
     assert!(!files.contains("Package manager"));
@@ -193,4 +194,137 @@ fn adopted_workspace_lists_hyphen_and_summary_survives_unscannable_live_files() 
     assert!(!listing.contains("Adopted directory"));
     fs::remove_file(fifo).unwrap();
     run(&data, &work, &["close"]);
+}
+
+#[test]
+fn file_tree_expands_branches_and_can_hide_excluded_entries() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let data = root.join("data");
+    let work = root.join("work");
+    fs::create_dir_all(work.join("src/components/deep")).unwrap();
+    fs::create_dir_all(work.join("node_modules/pkg")).unwrap();
+    fs::write(work.join("src/components/deep/main.ts"), "main").unwrap();
+    fs::write(work.join("node_modules/pkg/index.js"), "dependency").unwrap();
+    fs::write(work.join("README.md"), "readme").unwrap();
+    run(
+        &data,
+        &work,
+        &["create", "tree", "--open", "--exclude", "node_modules"],
+    );
+
+    let shallow = run(
+        &data,
+        root,
+        &["inspect", "tree", "--view", "files", "--depth", "1"],
+    );
+    assert!(
+        shallow.contains("▸ src/") && shallow.contains("▸ node_modules/"),
+        "{shallow}"
+    );
+    assert!(
+        !shallow.contains("main.ts") && !shallow.contains("index.js"),
+        "{shallow}"
+    );
+    let tree = run(
+        &data,
+        root,
+        &["inspect", "tree", "--view", "files", "--depth", "0"],
+    );
+    for fragment in [
+        "├──",
+        "└──",
+        "src/",
+        "components/",
+        "deep/",
+        "main.ts",
+        "node_modules/",
+        "index.js",
+        "excluded",
+    ] {
+        assert!(tree.contains(fragment), "missing {fragment}: {tree}");
+    }
+    let branch = run(
+        &data,
+        root,
+        &[
+            "inspect",
+            "tree",
+            "--view",
+            "files",
+            "--branch",
+            "./src/components/",
+        ],
+    );
+    assert!(
+        branch.contains("components/") && branch.contains("main.ts"),
+        "{branch}"
+    );
+    assert!(
+        !branch.contains("README.md") && !branch.contains("node_modules/"),
+        "{branch}"
+    );
+    let hidden = run(
+        &data,
+        root,
+        &[
+            "inspect",
+            "tree",
+            "--view",
+            "files",
+            "--depth",
+            "0",
+            "--hide-excluded",
+        ],
+    );
+    assert!(hidden.contains("main.ts"));
+    assert!(
+        !hidden.contains("node_modules/") && !hidden.contains("index.js"),
+        "{hidden}"
+    );
+    let json: Value = serde_json::from_str(&run(
+        &data,
+        root,
+        &["inspect", "tree", "--view", "files", "--json"],
+    ))
+    .unwrap();
+    assert!(
+        json.as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "node_modules/pkg/index.js" && file["state"] == "excluded")
+    );
+    let json: Value = serde_json::from_str(&run(
+        &data,
+        root,
+        &[
+            "inspect",
+            "tree",
+            "--view",
+            "files",
+            "--json",
+            "--hide-excluded",
+        ],
+    ))
+    .unwrap();
+    assert!(
+        json.as_array()
+            .unwrap()
+            .iter()
+            .all(|file| file["state"] != "excluded")
+    );
+    let listing = run(&data, root, &["ls"]);
+    let header = listing.lines().next().unwrap();
+    assert!(
+        header.find("Status").unwrap() - header.find("Workspace").unwrap() - "Workspace".len() >= 4,
+        "{listing}"
+    );
+    run(&data, &work, &["close"]);
+    let closed = run(
+        &data,
+        root,
+        &["inspect", "tree", "--view", "files", "--depth", "0"],
+    );
+    assert!(!closed.contains("node_modules/"), "{closed}");
+    assert!(closed.contains("main.ts"));
 }

@@ -52,22 +52,36 @@ pub struct SessionEvent {
     pub detail: String,
 }
 
-pub(crate) fn file_details(baseline: &Manifest, effective: &Manifest) -> Vec<FileInfo> {
-    baseline
+pub(crate) fn file_details(
+    baseline: &Manifest,
+    effective: &Manifest,
+    source_baseline: &Manifest,
+    observed: Option<&Manifest>,
+) -> Vec<FileInfo> {
+    source_baseline
         .keys()
         .chain(effective.keys())
+        .chain(observed.into_iter().flat_map(|manifest| manifest.keys()))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|path| {
             let old = baseline.get(path);
             let new = effective.get(path);
-            let state = match (old, new) {
-                (None, Some(_)) => "added",
-                (Some(_), None) => "deleted",
-                (Some(a), Some(b)) if a == b => "inherited",
+            let excluded = if new.is_none() && old.is_none() {
+                observed
+                    .and_then(|manifest| manifest.get(path))
+                    .or_else(|| source_baseline.get(path))
+            } else {
+                None
+            };
+            let state = match (old, new, excluded) {
+                (_, _, Some(_)) => "excluded",
+                (None, Some(_), None) => "added",
+                (Some(_), None, None) => "deleted",
+                (Some(a), Some(b), None) if a == b => "inherited",
                 _ => "modified",
             };
-            let (kind, size, target) = match new.or(old).unwrap() {
+            let (kind, size, target) = match new.or(excluded).or(old).unwrap() {
                 Entry::Directory { .. } => ("directory", None, None),
                 Entry::File { size, .. } => ("file", Some(*size), None),
                 Entry::Symlink { target } => (

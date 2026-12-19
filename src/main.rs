@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
 use devspace::Engine;
-use output::InspectView;
+use output::{FileViewOptions, InspectView};
 use std::{ffi::OsStr, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
@@ -67,6 +67,15 @@ enum Command {
         /// Select a focused inspection section.
         #[arg(long, value_enum, default_value = "summary")]
         view: InspectView,
+        /// Expand the file tree to this depth (0 for all levels).
+        #[arg(long)]
+        depth: Option<usize>,
+        /// Inspect a specific relative file or directory branch.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Hide files and directories omitted by the workspace's save policy.
+        #[arg(long)]
+        hide_excluded: bool,
         /// Output machine-readable JSON.
         #[arg(long)]
         json: bool,
@@ -232,8 +241,21 @@ fn run() -> Result<()> {
                 output::workspaces(&engine.list_overview()?, tree);
             }
         }
-        Command::Inspect { name, view, json } => {
-            let details = engine.inspect_details(&name)?;
+        Command::Inspect {
+            name,
+            view,
+            depth,
+            branch,
+            hide_excluded,
+            json,
+        } => {
+            let mut details = engine.inspect_details(&name)?;
+            let mut file_options = FileViewOptions {
+                depth,
+                branch,
+                hide_excluded,
+            };
+            file_options.select(&mut details.files)?;
             if json {
                 let value = match view {
                     InspectView::Summary => serde_json::to_value(&details)?,
@@ -247,7 +269,7 @@ fn run() -> Result<()> {
                 };
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
-                output::inspect(&details, view);
+                output::inspect(&details, view, &file_options);
             }
         }
         Command::Rename { name, new_name } => {

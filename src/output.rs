@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use comfy_table::{
@@ -7,7 +7,7 @@ use comfy_table::{
 use devspace::{FileInfo, InstanceInfo, TemplateInfo, WorkspaceDetails};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, IsTerminal},
     time::Duration,
 };
@@ -21,6 +21,54 @@ pub enum InspectView {
     Services,
     Config,
     History,
+}
+
+#[derive(Default)]
+pub struct FileViewOptions {
+    pub depth: Option<usize>,
+    pub branch: Option<String>,
+    pub hide_excluded: bool,
+}
+
+impl FileViewOptions {
+    pub fn select(&mut self, files: &mut Vec<FileInfo>) -> Result<()> {
+        if let Some(branch) = &mut self.branch {
+            if branch == "./" {
+                *branch = ".".into();
+            }
+            *branch = branch
+                .strip_prefix("./")
+                .unwrap_or(branch)
+                .trim_end_matches('/')
+                .to_owned();
+            if branch == "." {
+                self.branch = None;
+            }
+        }
+        if let Some(branch) = &self.branch {
+            ensure!(
+                !branch.is_empty() && !branch.starts_with('/'),
+                "branch must be a relative workspace path"
+            );
+            let entry = files.iter().find(|file| file.path == *branch);
+            ensure!(entry.is_some(), "file tree has no branch {branch}");
+            ensure!(
+                !self.hide_excluded || entry.is_some_and(|file| file.state != "excluded"),
+                "branch {branch} is excluded; omit --hide-excluded to inspect it"
+            );
+        }
+        files.retain(|file| {
+            (!self.hide_excluded || file.state != "excluded")
+                && self.branch.as_ref().is_none_or(|branch| {
+                    file.path == *branch
+                        || file
+                            .path
+                            .strip_prefix(branch)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+        });
+        Ok(())
+    }
 }
 
 pub fn progress<T>(message: impl Into<String>, operation: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -140,19 +188,29 @@ fn columns(headers: &[&str]) -> Table {
             .map(|label| {
                 let cell = Cell::new(label);
                 if styled() {
-                    cell.add_attribute(Attribute::Bold).fg(Color::DarkGrey)
+                    cell.add_attribute(Attribute::Bold).fg(Color::Cyan)
                 } else {
                     cell
                 }
             })
             .collect::<Vec<_>>(),
     );
+    for index in 0..headers.len() {
+        if let Some(column) = table.column_mut(index) {
+            column.set_padding((1, if index + 1 == headers.len() { 1 } else { 4 }));
+        }
+    }
     table
 }
 
 fn workspace_row(name: String, info: &InstanceInfo) -> Vec<Cell> {
+    let name = Cell::new(name);
     vec![
-        Cell::new(name),
+        if styled() {
+            name.add_attribute(Attribute::Bold)
+        } else {
+            name
+        },
         status_cell(info),
         Cell::new(if info.adopted_baseline {
             "-"
@@ -231,7 +289,7 @@ pub fn templates(templates: &[TemplateInfo]) {
 }
 
 fn heading(title: &str) {
-    println!("\n{}", bold(title));
+    println!("\n{}", paint(title, "1;36"));
 }
 
 fn property(label: &str, value: &str) {
@@ -268,30 +326,149 @@ fn overview(details: &WorkspaceDetails, full: bool) {
     }
 }
 
-fn file_line(file: &FileInfo, full: bool) {
-    let (symbol, style) = match file.state.as_str() {
-        "added" => ("+", "32"),
-        "modified" => ("~", "33"),
-        "deleted" => ("-", "31"),
-        _ => ("·", "2"),
-    };
-    let suffix = if file.kind == "directory" { "/" } else { "" };
-    print!("  {} {}{suffix}", paint(symbol, style), safe(&file.path));
-    if let Some(target) = &file.target {
-        print!(" → {}", safe(target));
-    }
-    if full
-        && let Some(bytes) = file.size
-        && file.state != "deleted"
-    {
-        print!("  {}", dim(&size(bytes)));
-    }
-    println!();
+fn parent_path(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-fn files(details: &WorkspaceDetails, full: bool) {
+struct FileTree<'a> {
+    children: BTreeMap<&'a str, Vec<&'a FileInfo>>,
+    descendants: BTreeMap<&'a str, usize>,
+}
+
+impl<'a> FileTree<'a> {
+    fn new(files: &'a [FileInfo]) -> Self {
+        let mut tree = Self {
+            children: BTreeMap::new(),
+            descendants: BTreeMap::new(),
+        };
+        for file in files {
+            let mut parent = parent_path(&file.path);
+            tree.children.entry(parent).or_default().push(file);
+            while !parent.is_empty() {
+                *tree.descendants.entry(parent).or_default() += 1;
+                parent = parent_path(parent);
+            }
+        }
+        for children in tree.children.values_mut() {
+            children.sort_by_key(|file| {
+                (
+                    file.state == "excluded",
+                    file.kind != "directory",
+                    file.path.as_str(),
+                )
+            });
+        }
+        tree
+    }
+
+    fn children(&self, path: &str) -> &[&FileInfo] {
+        self.children
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+struct TreeRender<'a> {
+    tree: &'a FileTree<'a>,
+    depth: usize,
+    expand_excluded: bool,
+    full: bool,
+    remaining: usize,
+    collapsed: bool,
+    truncated: bool,
+}
+
+impl TreeRender<'_> {
+    fn nodes(&mut self, nodes: &[&FileInfo], prefix: &str, level: usize) {
+        for (index, file) in nodes.iter().enumerate() {
+            if self.remaining == 0 {
+                self.truncated = true;
+                return;
+            }
+            self.remaining -= 1;
+            let last = index + 1 == nodes.len();
+            let connector = if last { "└── " } else { "├── " };
+            let children = self.tree.children(&file.path);
+            let collapsed = !children.is_empty()
+                && ((self.depth != 0 && level >= self.depth)
+                    || (file.state == "excluded" && !self.expand_excluded));
+            self.collapsed |= collapsed;
+            self.line(file, prefix, connector, !children.is_empty(), collapsed);
+            if !collapsed && !children.is_empty() {
+                let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
+                self.nodes(children, &child_prefix, level + 1);
+            }
+        }
+    }
+
+    fn line(
+        &self,
+        file: &FileInfo,
+        prefix: &str,
+        connector: &str,
+        has_children: bool,
+        collapsed: bool,
+    ) {
+        let (symbol, style) = match file.state.as_str() {
+            "added" => ("+", "32"),
+            "modified" => ("~", "33"),
+            "deleted" => ("-", "31"),
+            "excluded" => ("×", "2"),
+            _ => ("·", "2"),
+        };
+        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+        let directory = file.kind == "directory";
+        let name = format!(
+            "{}{suffix}",
+            safe(name),
+            suffix = if directory { "/" } else { "" }
+        );
+        let label = if file.state == "excluded" {
+            dim(&name)
+        } else if directory {
+            paint(&name, "36")
+        } else {
+            name
+        };
+        print!(
+            "  {}{} ",
+            dim(&format!("{prefix}{connector}")),
+            paint(symbol, style)
+        );
+        if has_children {
+            print!("{} ", dim(if collapsed { "▸" } else { "▾" }));
+        }
+        print!("{label}");
+        if let Some(target) = &file.target {
+            print!(" → {}", safe(target));
+        }
+        if file.state == "excluded" {
+            print!("  {}", dim("excluded"));
+        }
+        if collapsed {
+            let count = self
+                .tree
+                .descendants
+                .get(file.path.as_str())
+                .copied()
+                .unwrap_or(0);
+            print!("  {}", dim(&format!("({count} entries)")));
+        } else if self.full
+            && let Some(bytes) = file.size
+            && file.state != "deleted"
+        {
+            print!("  {}", dim(&size(bytes)));
+        }
+        println!();
+    }
+}
+
+fn files(details: &WorkspaceDetails, full: bool, options: &FileViewOptions) {
     let files = &details.files;
-    let current = files.iter().filter(|entry| entry.state != "deleted");
+    let current = files
+        .iter()
+        .filter(|entry| !matches!(entry.state.as_str(), "deleted" | "excluded"));
     let file_count = current.clone().filter(|entry| entry.kind == "file").count();
     let directories = current
         .clone()
@@ -307,42 +484,69 @@ fn files(details: &WorkspaceDetails, full: bool) {
         .iter()
         .filter(|entry| entry.state == "deleted")
         .count();
+    let excluded = files
+        .iter()
+        .filter(|entry| entry.state == "excluded")
+        .count();
     println!(
-        "  {} files · {} directories · {} links",
-        file_count, directories, links
+        "  {file_count} {} · {directories} {} · {links} {}",
+        if file_count == 1 { "file" } else { "files" },
+        if directories == 1 {
+            "directory"
+        } else {
+            "directories"
+        },
+        if links == 1 { "link" } else { "links" },
     );
-    println!(
-        "  {} added · {} modified · {} deleted against baseline",
-        added, modified, deleted
+    print!(
+        "  {} · {} · {} against baseline",
+        paint(
+            &format!("{added} added"),
+            if added > 0 { "32" } else { "2" }
+        ),
+        paint(
+            &format!("{modified} modified"),
+            if modified > 0 { "33" } else { "2" }
+        ),
+        paint(
+            &format!("{deleted} deleted"),
+            if deleted > 0 { "31" } else { "2" }
+        )
     );
-    if full {
-        if files.is_empty() {
-            println!("  {}", dim("Empty workspace"));
-        }
-        for file in files {
-            file_line(file, true);
+    if excluded > 0 {
+        print!(" · {}", dim(&format!("{excluded} excluded")));
+    }
+    println!();
+    if files.is_empty() {
+        println!("  {}", dim("Empty file tree"));
+        return;
+    }
+    let tree = FileTree::new(files);
+    let mut render = TreeRender {
+        tree: &tree,
+        depth: options.depth.unwrap_or(2),
+        expand_excluded: options.depth.is_some() || options.branch.is_some(),
+        full,
+        remaining: if full { usize::MAX } else { 8 },
+        collapsed: false,
+        truncated: false,
+    };
+    if let Some(branch) = &options.branch {
+        // The input selection has already been validated and restricted to this branch.
+        if let Some(root) = files.iter().find(|file| file.path == *branch) {
+            render.nodes(&[root], "", 0);
         }
     } else {
-        let changed = files.iter().filter(|entry| entry.state != "inherited");
-        let preview: Vec<_> = if added + modified + deleted > 0 {
-            changed.take(5).collect()
-        } else {
-            files.iter().take(4).collect()
-        };
-        for file in &preview {
-            file_line(file, false);
-        }
-        let count = if added + modified + deleted > 0 {
-            added + modified + deleted
-        } else {
-            files.len()
-        };
-        if count > preview.len() {
-            println!(
-                "  {}",
-                dim(&format!("… {} more · --view files", count - preview.len()))
-            );
-        }
+        render.nodes(tree.children(""), "", 1);
+    }
+    if render.truncated {
+        println!("  {}", dim("… more entries · --view files"));
+    }
+    if render.collapsed {
+        println!("  {}", dim("Expand with --depth <n> or --branch <path>"));
+    }
+    if excluded > 0 && full {
+        println!("  {}", dim("Hide excluded entries with --hide-excluded"));
     }
 }
 
@@ -379,7 +583,7 @@ fn services(details: &WorkspaceDetails, full: bool) {
                     .map(|build| format!("build {}", safe(build)))
             })
             .unwrap_or_default();
-        print!("  {}", bold(&safe(&service.name)));
+        print!("  {}", paint(&safe(&service.name), "1;36"));
         if !definition.is_empty() {
             print!("  {definition}");
         }
@@ -472,7 +676,7 @@ fn history(details: &WorkspaceDetails, full: bool) {
     }
 }
 
-pub fn inspect(details: &WorkspaceDetails, view: InspectView) {
+pub fn inspect(details: &WorkspaceDetails, view: InspectView, file_options: &FileViewOptions) {
     let (_, _, color) = status_name(&details.info.state);
     println!(
         "{}  {}",
@@ -483,7 +687,7 @@ pub fn inspect(details: &WorkspaceDetails, view: InspectView) {
         InspectView::Summary => {
             overview(details, false);
             heading("Files");
-            files(details, false);
+            files(details, false, file_options);
             heading("Services");
             services(details, false);
             heading("Config");
@@ -501,7 +705,7 @@ pub fn inspect(details: &WorkspaceDetails, view: InspectView) {
         }
         InspectView::Files => {
             heading("Files");
-            files(details, true);
+            files(details, true, file_options);
         }
         InspectView::Services => {
             heading("Services");
