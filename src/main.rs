@@ -1,11 +1,18 @@
+mod inline_inspector;
 mod output;
+mod palette;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
 use devspace::Engine;
 use output::{FileViewOptions, InspectView};
-use std::{ffi::OsStr, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::OsStr,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 #[derive(Parser)]
 #[command(
@@ -268,6 +275,12 @@ fn run() -> Result<()> {
                     InspectView::History => serde_json::to_value(&details.history)?,
                 };
                 println!("{}", serde_json::to_string_pretty(&value)?);
+            } else if matches!(view, InspectView::Summary | InspectView::Files)
+                && io::stdin().is_terminal()
+                && io::stdout().is_terminal()
+                && std::env::var_os("TERM").is_some_and(|term| term != "dumb")
+            {
+                inline_inspector::run(&details, view, &file_options)?;
             } else {
                 output::inspect(&details, view, &file_options);
             }
@@ -323,7 +336,14 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {error:#}");
+            if io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+                eprintln!(
+                    "\x1b[{}mError\x1b[0m: {error:#}",
+                    palette::FAILURE.ansi(true)
+                );
+            } else {
+                eprintln!("Error: {error:#}");
+            }
             ExitCode::FAILURE
         }
     }

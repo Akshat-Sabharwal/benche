@@ -1,3 +1,4 @@
+use crate::palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -77,27 +78,28 @@ pub fn progress<T>(message: impl Into<String>, operation: impl FnOnce() -> Resul
     }
     let spinner = ProgressBar::new_spinner();
     spinner.set_draw_target(ProgressDrawTarget::stderr());
-    let template = if std::env::var_os("NO_COLOR").is_some() {
-        "{spinner} {msg}"
-    } else {
-        "{spinner:.cyan} {msg}"
-    };
+    let template = "{spinner} {msg}";
     spinner.set_style(
         ProgressStyle::with_template(template)?
             .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✓"]),
     );
-    spinner.set_message(message.into());
+    let message = message.into();
+    spinner.set_message(if std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[{}m{message}\x1b[0m", ACCENT.ansi(false))
+    } else {
+        message
+    });
     spinner.enable_steady_tick(Duration::from_millis(80));
     let result = operation();
     spinner.finish_and_clear();
     result
 }
 
-fn styled() -> bool {
+pub(crate) fn styled() -> bool {
     io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
 }
 
-fn paint(text: &str, code: &str) -> String {
+pub(crate) fn paint(text: &str, code: &str) -> String {
     if styled() {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
@@ -112,7 +114,7 @@ fn dim(text: &str) -> String {
     paint(text, "2")
 }
 
-fn safe(text: &str) -> String {
+pub(crate) fn safe(text: &str) -> String {
     let mut output = String::new();
     for ch in text.chars() {
         if ch.is_control() {
@@ -127,7 +129,7 @@ fn safe(text: &str) -> String {
 pub fn success(action: &str, subject: &str, detail: Option<&str>) {
     print!(
         "{} {}",
-        paint(&format!("✓ {action}"), "1;32"),
+        paint(&format!("✓ {action}"), &SUCCESS.ansi(true)),
         bold(&safe(subject))
     );
     if let Some(detail) = detail {
@@ -153,28 +155,32 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-fn status_name(state: &str) -> (&str, Color, &str) {
+pub(crate) fn status_name(state: &str) -> (&str, Option<Rgb>) {
     match state {
-        "open" => ("Open", Color::Green, "32"),
-        "closed" => ("Closed", Color::DarkGrey, "2"),
-        "disposed" => ("Disposed", Color::DarkGrey, "2"),
-        "opening" => ("Opening", Color::Yellow, "33"),
-        "saving" => ("Saving", Color::Yellow, "33"),
-        "snapshot_ready" => ("Snapshot ready", Color::Yellow, "33"),
-        "cleanup_pending" => ("Cleanup pending", Color::Yellow, "33"),
-        other => (other, Color::Yellow, "33"),
+        "open" => ("Open", Some(SUCCESS)),
+        "closed" => ("Closed", None),
+        "disposed" => ("Disposed", None),
+        "opening" => ("Opening", Some(ACCENT)),
+        "saving" => ("Saving", Some(ACCENT)),
+        "snapshot_ready" => ("Snapshot ready", Some(ACCENT)),
+        "cleanup_pending" => ("Cleanup pending", Some(ACCENT)),
+        other => (other, Some(ACCENT)),
     }
 }
 
 fn status_cell(info: &InstanceInfo) -> Cell {
-    let (label, color, _) = status_name(&info.state);
+    let (label, color) = status_name(&info.state);
     let text = if info.incognito {
         format!("{label} · temp")
     } else {
         label.into()
     };
     let cell = Cell::new(text);
-    if styled() { cell.fg(color) } else { cell }
+    if styled() {
+        cell.fg(color.map_or(Color::DarkGrey, Rgb::table))
+    } else {
+        cell
+    }
 }
 
 fn columns(headers: &[&str]) -> Table {
@@ -188,7 +194,7 @@ fn columns(headers: &[&str]) -> Table {
             .map(|label| {
                 let cell = Cell::new(label);
                 if styled() {
-                    cell.add_attribute(Attribute::Bold).fg(Color::Cyan)
+                    cell.add_attribute(Attribute::Bold).fg(PRIMARY.table())
                 } else {
                     cell
                 }
@@ -240,7 +246,7 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool) {
                 if shown_groups.insert(parts[..=depth].join(":")) {
                     let group = Cell::new(format!("{}{} /", "  ".repeat(depth), parts[depth]));
                     let group = if styled() {
-                        group.add_attribute(Attribute::Bold).fg(Color::Cyan)
+                        group.add_attribute(Attribute::Bold).fg(ACCENT.table())
                     } else {
                         group
                     };
@@ -289,7 +295,7 @@ pub fn templates(templates: &[TemplateInfo]) {
 }
 
 fn heading(title: &str) {
-    println!("\n{}", paint(title, "1;36"));
+    println!("\n{}", paint(title, &PRIMARY.ansi(true)));
 }
 
 fn property(label: &str, value: &str) {
@@ -330,13 +336,13 @@ fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-struct FileTree<'a> {
+pub(crate) struct FileTree<'a> {
     children: BTreeMap<&'a str, Vec<&'a FileInfo>>,
     descendants: BTreeMap<&'a str, usize>,
 }
 
 impl<'a> FileTree<'a> {
-    fn new(files: &'a [FileInfo]) -> Self {
+    pub(crate) fn new(files: &'a [FileInfo]) -> Self {
         let mut tree = Self {
             children: BTreeMap::new(),
             descendants: BTreeMap::new(),
@@ -361,7 +367,7 @@ impl<'a> FileTree<'a> {
         tree
     }
 
-    fn children(&self, path: &str) -> &[&FileInfo] {
+    pub(crate) fn children(&self, path: &str) -> &[&'a FileInfo] {
         self.children
             .get(path)
             .map(Vec::as_slice)
@@ -411,11 +417,11 @@ impl TreeRender<'_> {
         collapsed: bool,
     ) {
         let (symbol, style) = match file.state.as_str() {
-            "added" => ("+", "32"),
-            "modified" => ("~", "33"),
-            "deleted" => ("-", "31"),
-            "excluded" => ("×", "2"),
-            _ => ("·", "2"),
+            "added" => ("+", Some(SUCCESS)),
+            "modified" => ("~", Some(ACCENT)),
+            "deleted" => ("-", Some(FAILURE)),
+            "excluded" => ("×", None),
+            _ => ("·", None),
         };
         let name = file.path.rsplit('/').next().unwrap_or(&file.path);
         let directory = file.kind == "directory";
@@ -427,14 +433,14 @@ impl TreeRender<'_> {
         let label = if file.state == "excluded" {
             dim(&name)
         } else if directory {
-            paint(&name, "36")
+            paint(&name, &ACCENT.ansi(false))
         } else {
             name
         };
         print!(
             "  {}{} ",
             dim(&format!("{prefix}{connector}")),
-            paint(symbol, style)
+            style.map_or_else(|| dim(symbol), |color| paint(symbol, &color.ansi(false)))
         );
         if has_children {
             print!("{} ", dim(if collapsed { "▸" } else { "▾" }));
@@ -502,15 +508,27 @@ fn files(details: &WorkspaceDetails, full: bool, options: &FileViewOptions) {
         "  {} · {} · {} against baseline",
         paint(
             &format!("{added} added"),
-            if added > 0 { "32" } else { "2" }
+            &if added > 0 {
+                SUCCESS.ansi(false)
+            } else {
+                "2".into()
+            }
         ),
         paint(
             &format!("{modified} modified"),
-            if modified > 0 { "33" } else { "2" }
+            &if modified > 0 {
+                ACCENT.ansi(false)
+            } else {
+                "2".into()
+            }
         ),
         paint(
             &format!("{deleted} deleted"),
-            if deleted > 0 { "31" } else { "2" }
+            &if deleted > 0 {
+                FAILURE.ansi(false)
+            } else {
+                "2".into()
+            }
         )
     );
     if excluded > 0 {
@@ -561,7 +579,7 @@ fn services(details: &WorkspaceDetails, full: bool) {
         dim(&format!("{} · declared configuration", safe(compose_file)))
     );
     if let Some(error) = &infra.error {
-        println!("  {}", paint(&safe(error), "33"));
+        println!("  {}", paint(&safe(error), &FAILURE.ansi(false)));
         return;
     }
     if infra.services.is_empty() {
@@ -583,7 +601,7 @@ fn services(details: &WorkspaceDetails, full: bool) {
                     .map(|build| format!("build {}", safe(build)))
             })
             .unwrap_or_default();
-        print!("  {}", paint(&safe(&service.name), "1;36"));
+        print!("  {}", paint(&safe(&service.name), &ACCENT.ansi(true)));
         if !definition.is_empty() {
             print!("  {definition}");
         }
@@ -677,11 +695,11 @@ fn history(details: &WorkspaceDetails, full: bool) {
 }
 
 pub fn inspect(details: &WorkspaceDetails, view: InspectView, file_options: &FileViewOptions) {
-    let (_, _, color) = status_name(&details.info.state);
+    let (status, color) = status_name(&details.info.state);
     println!(
         "{}  {}",
         bold(&details.info.name),
-        paint(status_name(&details.info.state).0, color)
+        color.map_or_else(|| dim(status), |color| paint(status, &color.ansi(false)))
     );
     match view {
         InspectView::Summary => {

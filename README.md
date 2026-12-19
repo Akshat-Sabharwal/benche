@@ -129,7 +129,9 @@ The `rm` command removes a closed instance immediately. An open instance must be
 
 `ls` shows a borderless summary of workspace names, status, template, stored delta and location. `inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
 
-The Files view renders a hierarchical tree, collapsed after two directory levels by default. Use `--depth <n>` to expand more levels, `--depth 0` for all levels, or `--branch <relative-path>` to focus on a subtree. Known excluded entries are marked and collapsed by default. Pass `--hide-excluded` to omit them from the tree and its JSON file listing. Excluded files that have already been discarded are represented only when their paths are still known from the saved template baseline.
+In an interactive terminal, `inspect` presents a compact inline grid with a navigable file tree. Use the up/down arrows to select a row, Enter or a mouse click to toggle a directory, and left/right to collapse or expand. Press `q` or Esc to return to the shell. The focused `--view files` command gives the tree the full available width.
+
+The tree starts collapsed after two directory levels. Use `--depth <n>` to set the initial expansion, `--depth 0` for all levels, or `--branch <relative-path>` to focus on a subtree. Known excluded entries are marked and collapsed by default. Pass `--hide-excluded` to omit them from the tree and its JSON file listing. Excluded files that have already been discarded are represented only when their paths are still known from the saved template baseline. Redirected output remains suitable for scripts.
 
 ## Shell completion
 
