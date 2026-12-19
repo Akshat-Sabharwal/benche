@@ -1,6 +1,9 @@
 mod inline_inspector;
+mod inline_terminal;
+mod inline_workspace_list;
 mod output;
 mod palette;
+mod workspace_tree;
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
@@ -60,7 +63,10 @@ enum Command {
     Close,
     /// List workspaces and their current status.
     Ls {
-        /// Group workspaces by namespace.
+        /// List only descendants of this semantic space.
+        #[arg(value_name = "spacename", add = ArgValueCompleter::new(complete_spaces))]
+        space: Option<String>,
+        /// Start with all namespace branches expanded.
         #[arg(long)]
         tree: bool,
         /// Output machine-readable JSON.
@@ -163,6 +169,19 @@ fn complete_instances(current: &OsStr) -> Vec<CompletionCandidate> {
     matching_candidates(instances, current)
 }
 
+fn complete_spaces(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok((instances, _)) = Engine::completion_names(completion_data_dir()) else {
+        return vec![];
+    };
+    let mut spaces = std::collections::BTreeSet::new();
+    for name in instances {
+        for (index, _) in name.match_indices(':') {
+            spaces.insert(name[..index].to_owned());
+        }
+    }
+    matching_candidates(spaces.into_iter().collect(), current)
+}
+
 fn complete_templates(current: &OsStr) -> Vec<CompletionCandidate> {
     let Ok((_, templates)) = Engine::completion_names(completion_data_dir()) else {
         return vec![];
@@ -260,11 +279,21 @@ fn run() -> Result<()> {
                 );
             }
         }
-        Command::Ls { tree, json } => {
+        Command::Ls { space, tree, json } => {
+            let instances = engine.list_under(space.as_deref(), json)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&engine.list()?)?);
+                println!("{}", serde_json::to_string_pretty(&instances)?);
             } else {
-                output::workspaces(&engine.list_overview()?, tree);
+                let hierarchy = workspace_tree::WorkspaceTree::new(&instances, space.as_deref());
+                if hierarchy.has_nested()
+                    && inline_terminal::available()
+                    && crossterm::terminal::size()
+                        .is_ok_and(|(width, height)| width >= 55 && height >= 6)
+                {
+                    inline_workspace_list::run(&hierarchy, tree)?;
+                } else {
+                    output::workspaces(&instances, tree, space.as_deref());
+                }
             }
         }
         Command::Inspect {
@@ -295,9 +324,7 @@ fn run() -> Result<()> {
                 };
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else if matches!(view, InspectView::Summary | InspectView::Files)
-                && io::stdin().is_terminal()
-                && io::stdout().is_terminal()
-                && std::env::var_os("TERM").is_some_and(|term| term != "dumb")
+                && inline_terminal::available()
             {
                 inline_inspector::run(&details, view, &file_options)?;
             } else {

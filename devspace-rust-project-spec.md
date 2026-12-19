@@ -232,7 +232,7 @@ Do not implement container management, image builds or networking internally. De
 devspace create <name> [--template <template>] [--open] [--up] [--incognito] [--exclude <path>]...
 devspace open <name> [--up] [--path <empty-dir>]
 devspace close
-devspace ls [--tree] [--json]
+devspace ls [<spacename>] [--tree] [--json]
 devspace inspect <name> [--view <overview|files|services|config|history|summary>] [--depth <n>] [--branch <relative-path>] [--hide-excluded] [--json]
 devspace rename <name> <new-name>
 devspace rm <name> [--volumes]
@@ -250,6 +250,7 @@ Semantics:
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
 - `inspect` exposes an overview, the effective file tree and changes, declared infrastructure, configuration and recent session history. A compact inline terminal grid provides keyboard and mouse expansion of the file tree. Focused views expose detail without crowding the default CLI output. The file tree supports initial depth and branch selection and can hide known excluded entries. Redirected and JSON output remain non-interactive.
+- `ls` retains its status columns while presenting nested semantic spaces as collapsible inline rows. A namespace can have its own workspace and children. An optional space name scopes the listing to descendants of that prefix, and `--tree` expands all branches initially or renders a static hierarchy in redirected output.
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
 - Human-readable listings use minimal aligned columns. Inspection uses structured sections, and lifecycle actions display progress and concise success messages. Shell completion is registered through the shell integration and supports commands, options and names from the local registry.
 

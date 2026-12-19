@@ -124,6 +124,7 @@ Repeat `--exclude` on the import or create command to add exclusions. `--package
 
 ```sh
 devspace ls
+devspace ls systems:storage
 devspace ls --tree
 devspace ls --json
 devspace inspect systems:storage:kv-store
@@ -140,7 +141,9 @@ devspace rm systems:storage:kv
 
 The `rm` command removes a closed instance immediately. An open instance must be closed first.
 
-`ls` shows a borderless summary of workspace names, status, template, stored delta and location. `inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
+`ls` shows a borderless summary of workspace names, status, template, stored delta and location. Nested spaces appear as an inline expandable hierarchy in interactive terminals. Click a directory-style arrowhead or navigate to a row and press Enter to expand or collapse its children. A space may itself be a workspace and also contain child workspaces. Use `devspace ls <spacename>` to list only descendants of that semantic prefix. Tab completion includes namespace names, and `--tree` initially expands all branches. Redirected listings remain plain, with `--tree` available for a static hierarchy.
+
+`inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
 
 In an interactive terminal, `inspect` presents a compact inline grid with a navigable file tree. Use the up/down arrows to select a row, Enter or a mouse click to toggle a directory, and left/right to collapse or expand. Press `q` or Esc to return to the shell. The focused `--view files` command gives the tree the full available width.
 

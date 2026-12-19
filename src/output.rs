@@ -1,4 +1,7 @@
-use crate::palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS};
+use crate::{
+    palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS},
+    workspace_tree::WorkspaceTree,
+};
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
@@ -8,7 +11,7 @@ use comfy_table::{
 use devspace::{FileInfo, InstanceInfo, TemplateInfo, WorkspaceDetails};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{self, IsTerminal},
     time::Duration,
 };
@@ -232,38 +235,45 @@ fn workspace_row(name: String, info: &InstanceInfo) -> Vec<Cell> {
     ]
 }
 
-pub fn workspaces(instances: &[InstanceInfo], tree: bool) {
+pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
     if instances.is_empty() {
-        println!("No workspaces yet. Create one with devspace create <name>.");
+        if let Some(scope) = scope {
+            println!("No workspaces under {scope}.");
+        } else {
+            println!("No workspaces yet. Create one with devspace create <name>.");
+        }
         return;
     }
     let mut list = columns(&["Workspace", "Status", "Template", "Delta", "Location"]);
-    let mut shown_groups = BTreeSet::new();
-    for info in instances {
-        if tree {
-            let parts: Vec<_> = info.name.split(':').collect();
-            for depth in 0..parts.len().saturating_sub(1) {
-                if shown_groups.insert(parts[..=depth].join(":")) {
-                    let group = Cell::new(format!("{}{} /", "  ".repeat(depth), parts[depth]));
-                    let group = if styled() {
-                        group.add_attribute(Attribute::Bold).fg(ACCENT.table())
-                    } else {
-                        group
-                    };
-                    list.add_row([
-                        group,
-                        Cell::new(""),
-                        Cell::new(""),
-                        Cell::new(""),
-                        Cell::new(""),
-                    ]);
-                }
+    if tree {
+        let hierarchy = WorkspaceTree::new(instances, scope);
+        for row in hierarchy.rows(None) {
+            let arrow = if row.node.children.is_empty() {
+                "  "
+            } else {
+                "▾ "
+            };
+            let name = format!("{}{arrow}{}", "  ".repeat(row.depth), row.node.label);
+            if let Some(info) = row.node.workspace {
+                list.add_row(workspace_row(name, info));
+            } else {
+                let group = Cell::new(name);
+                let group = if styled() {
+                    group.add_attribute(Attribute::Bold).fg(ACCENT.table())
+                } else {
+                    group
+                };
+                list.add_row([
+                    group,
+                    Cell::new("Namespace"),
+                    Cell::new("-"),
+                    Cell::new("-"),
+                    Cell::new("-"),
+                ]);
             }
-            list.add_row(workspace_row(
-                format!("{}{}", "  ".repeat(parts.len() - 1), parts[parts.len() - 1]),
-                info,
-            ));
-        } else {
+        }
+    } else {
+        for info in instances {
             list.add_row(workspace_row(info.name.clone(), info));
         }
     }

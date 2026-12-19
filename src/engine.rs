@@ -1151,13 +1151,7 @@ impl Engine {
         }
     }
     pub fn list(&self) -> Result<Vec<InstanceInfo>> {
-        let _lock = self.lock()?;
-        let registry = self.registry()?;
-        registry
-            .instances
-            .iter()
-            .map(|(name, id)| self.info(&registry, name, &self.instance(id)?))
-            .collect()
+        self.list_under(None, true)
     }
     pub fn inspect(&self, name: &str) -> Result<InstanceInfo> {
         let _lock = self.lock()?;
@@ -1167,13 +1161,30 @@ impl Engine {
 
     /// Summarize committed storage and session state without scanning every open tree.
     pub fn list_overview(&self) -> Result<Vec<InstanceInfo>> {
+        self.list_under(None, false)
+    }
+
+    /// List descendants of a semantic namespace, or all instances without a scope.
+    pub fn list_under(&self, scope: Option<&str>, live_sizes: bool) -> Result<Vec<InstanceInfo>> {
+        if let Some(scope) = scope {
+            validate_name(scope)?;
+        }
         let _lock = self.lock()?;
         let registry = self.registry()?;
         registry
             .instances
             .iter()
+            .filter(|(name, _)| {
+                scope.is_none_or(|scope| {
+                    name.strip_prefix(scope)
+                        .is_some_and(|rest| rest.starts_with(':'))
+                })
+            })
             .map(|(name, id)| {
                 let instance = self.instance(id)?;
+                if live_sizes {
+                    return self.info(&registry, name, &instance);
+                }
                 let generation = self.generation(&instance)?;
                 let baseline = self.template_manifest(&instance.template_id)?;
                 Ok(self.describe(

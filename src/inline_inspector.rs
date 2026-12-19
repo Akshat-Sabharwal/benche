@@ -3,36 +3,18 @@ use crate::{
     palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS},
 };
 use anyhow::Result;
-use crossterm::{
-    cursor,
-    event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-        MouseButton, MouseEventKind,
-    },
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode},
+use crossterm::event::{
+    self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use devspace::{FileInfo, WorkspaceDetails};
 use ratatui::{
-    Frame, Terminal, TerminalOptions, Viewport,
-    backend::CrosstermBackend,
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use std::{
-    collections::HashSet,
-    io::{self, Write},
-};
-
-struct Restore;
-impl Drop for Restore {
-    fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableMouseCapture, cursor::Show);
-        let _ = disable_raw_mode();
-    }
-}
+use std::collections::HashSet;
 
 fn accent(color: Rgb, bold: bool) -> Style {
     let style = if output::styled() {
@@ -420,162 +402,147 @@ pub fn run(details: &WorkspaceDetails, view: InspectView, options: &FileViewOpti
             expanded.insert(file.path.as_str());
         }
     }
-    enable_raw_mode()?;
-    let _restore = Restore;
-    execute!(io::stdout(), EnableMouseCapture, cursor::Hide)?;
-    let mut terminal = Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Inline(height.saturating_sub(2).min(24)),
-        },
-    )?;
-    let mut selected = 0usize;
-    let mut scroll = 0usize;
-    let mut hit = Rect::default();
-    let mut last_area = Rect::default();
-    loop {
-        let mut visible = Vec::new();
-        rows(&tree, &roots, &expanded, "", &mut visible);
-        selected = selected.min(visible.len().saturating_sub(1));
-        terminal.draw(|frame| {
-            let area = frame.area();
-            last_area = area;
-            let layout = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Min(1),
-                Constraint::Length(1),
-            ])
-            .split(area);
-            let (status, color) = output::status_name(&details.info.state);
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(format!(" {}  ", details.info.name), accent(PRIMARY, true)),
-                    Span::styled(
-                        status,
-                        color.map_or_else(muted, |color| accent(color, true)),
-                    ),
-                ])),
-                layout[0],
-            );
-            let tree_area = if matches!(view, InspectView::Summary) {
-                summary_grid(frame, layout[1], details)
-            } else {
-                layout[1]
-            };
-            let block = panel("Files");
-            hit = block.inner(tree_area);
-            let capacity = usize::from(hit.height);
-            if selected < scroll {
-                scroll = selected;
-            }
-            if capacity > 0 && selected >= scroll + capacity {
-                scroll = selected + 1 - capacity;
-            }
-            scroll = scroll.min(visible.len().saturating_sub(capacity.max(1)));
-            let lines: Vec<Line> = visible
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(capacity)
-                .map(|(i, row)| row_line(row, &tree, &expanded, i == selected))
-                .collect();
-            frame.render_widget(
-                Paragraph::new(if lines.is_empty() {
-                    vec![Line::styled(" Empty file tree", muted())]
+    crate::inline_terminal::run(height.saturating_sub(2).min(24), |terminal| {
+        let mut selected = 0usize;
+        let mut scroll = 0usize;
+        let mut hit = Rect::default();
+        loop {
+            let mut visible = Vec::new();
+            rows(&tree, &roots, &expanded, "", &mut visible);
+            selected = selected.min(visible.len().saturating_sub(1));
+            terminal.draw(|frame| {
+                let area = frame.area();
+                let layout = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                ])
+                .split(area);
+                let (status, color) = output::status_name(&details.info.state);
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(format!(" {}  ", details.info.name), accent(PRIMARY, true)),
+                        Span::styled(
+                            status,
+                            color.map_or_else(muted, |color| accent(color, true)),
+                        ),
+                    ])),
+                    layout[0],
+                );
+                let tree_area = if matches!(view, InspectView::Summary) {
+                    summary_grid(frame, layout[1], details)
                 } else {
-                    lines
-                })
-                .block(block),
-                tree_area,
-            );
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(" ↑↓ ", accent(ACCENT, true)),
-                    Span::raw("navigate  "),
-                    Span::styled("Enter / click ", accent(ACCENT, true)),
-                    Span::raw("expand  "),
-                    Span::styled("q/Esc ", accent(ACCENT, true)),
-                    Span::raw("exit"),
-                ])),
-                layout[2],
-            );
-        })?;
-        let selected_path = visible.get(selected).map(|row| row.file.path.as_str());
-        match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                KeyCode::Up => selected = selected.saturating_sub(1),
-                KeyCode::Down => selected = (selected + 1).min(visible.len().saturating_sub(1)),
-                KeyCode::Home => selected = 0,
-                KeyCode::End => selected = visible.len().saturating_sub(1),
-                KeyCode::PageUp => {
-                    selected = selected.saturating_sub(usize::from(hit.height).max(1))
+                    layout[1]
+                };
+                let block = panel("Files");
+                hit = block.inner(tree_area);
+                let capacity = usize::from(hit.height);
+                if selected < scroll {
+                    scroll = selected;
                 }
-                KeyCode::PageDown => {
-                    selected = (selected + usize::from(hit.height).max(1))
-                        .min(visible.len().saturating_sub(1))
+                if capacity > 0 && selected >= scroll + capacity {
+                    scroll = selected + 1 - capacity;
                 }
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    if let Some(path) = selected_path
-                        && !tree.children(path).is_empty()
-                        && !expanded.remove(path)
-                    {
-                        expanded.insert(path);
+                scroll = scroll.min(visible.len().saturating_sub(capacity.max(1)));
+                let lines: Vec<Line> = visible
+                    .iter()
+                    .enumerate()
+                    .skip(scroll)
+                    .take(capacity)
+                    .map(|(i, row)| row_line(row, &tree, &expanded, i == selected))
+                    .collect();
+                frame.render_widget(
+                    Paragraph::new(if lines.is_empty() {
+                        vec![Line::styled(" Empty file tree", muted())]
+                    } else {
+                        lines
+                    })
+                    .block(block),
+                    tree_area,
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(" ↑↓ ", accent(ACCENT, true)),
+                        Span::raw("navigate  "),
+                        Span::styled("Enter / click ", accent(ACCENT, true)),
+                        Span::raw("expand  "),
+                        Span::styled("q/Esc ", accent(ACCENT, true)),
+                        Span::raw("exit"),
+                    ])),
+                    layout[2],
+                );
+            })?;
+            let selected_path = visible.get(selected).map(|row| row.file.path.as_str());
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                    KeyCode::Char('q') | KeyCode::Esc => break,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Down => selected = (selected + 1).min(visible.len().saturating_sub(1)),
+                    KeyCode::Home => selected = 0,
+                    KeyCode::End => selected = visible.len().saturating_sub(1),
+                    KeyCode::PageUp => {
+                        selected = selected.saturating_sub(usize::from(hit.height).max(1))
                     }
-                }
-                KeyCode::Right => {
-                    if let Some(path) = selected_path
-                        && !tree.children(path).is_empty()
-                        && !expanded.insert(path)
-                    {
-                        selected = (selected + 1).min(visible.len().saturating_sub(1));
+                    KeyCode::PageDown => {
+                        selected = (selected + usize::from(hit.height).max(1))
+                            .min(visible.len().saturating_sub(1))
                     }
-                }
-                KeyCode::Left => {
-                    if let Some(path) = selected_path
-                        && !expanded.remove(path)
-                        && let Some((parent, _)) = path.rsplit_once('/')
-                        && let Some(index) = visible.iter().position(|row| row.file.path == parent)
-                    {
-                        selected = index;
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        if let Some(path) = selected_path
+                            && !tree.children(path).is_empty()
+                            && !expanded.remove(path)
+                        {
+                            expanded.insert(path);
+                        }
                     }
-                }
-                _ => {}
-            },
-            Event::Mouse(mouse)
-                if mouse.column >= hit.x
-                    && mouse.column < hit.right()
-                    && mouse.row >= hit.y
-                    && mouse.row < hit.bottom() =>
-            {
-                match mouse.kind {
-                    MouseEventKind::ScrollUp => selected = selected.saturating_sub(3),
-                    MouseEventKind::ScrollDown => {
-                        selected = (selected + 3).min(visible.len().saturating_sub(1))
+                    KeyCode::Right => {
+                        if let Some(path) = selected_path
+                            && !tree.children(path).is_empty()
+                            && !expanded.insert(path)
+                        {
+                            selected = (selected + 1).min(visible.len().saturating_sub(1));
+                        }
                     }
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        let index = scroll + usize::from(mouse.row - hit.y);
-                        if let Some(row) = visible.get(index) {
+                    KeyCode::Left => {
+                        if let Some(path) = selected_path
+                            && !expanded.remove(path)
+                            && let Some((parent, _)) = path.rsplit_once('/')
+                            && let Some(index) =
+                                visible.iter().position(|row| row.file.path == parent)
+                        {
                             selected = index;
-                            let path = row.file.path.as_str();
-                            if !tree.children(path).is_empty() && !expanded.remove(path) {
-                                expanded.insert(path);
-                            }
                         }
                     }
                     _ => {}
+                },
+                Event::Mouse(mouse)
+                    if mouse.column >= hit.x
+                        && mouse.column < hit.right()
+                        && mouse.row >= hit.y
+                        && mouse.row < hit.bottom() =>
+                {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => selected = selected.saturating_sub(3),
+                        MouseEventKind::ScrollDown => {
+                            selected = (selected + 3).min(visible.len().saturating_sub(1))
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let index = scroll + usize::from(mouse.row - hit.y);
+                            if let Some(row) = visible.get(index) {
+                                selected = index;
+                                let path = row.file.path.as_str();
+                                if !tree.children(path).is_empty() && !expanded.remove(path) {
+                                    expanded.insert(path);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    let screen_height = terminal.size()?.height;
-    let row = last_area.bottom().min(screen_height.saturating_sub(1));
-    execute!(terminal.backend_mut(), cursor::MoveTo(0, row), cursor::Show)?;
-    if last_area.bottom() >= screen_height {
-        write!(terminal.backend_mut(), "\r\n")?;
-    }
-    terminal.backend_mut().flush()?;
-    Ok(())
+        Ok(())
+    })
 }
