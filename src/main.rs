@@ -129,7 +129,7 @@ enum TemplateCommand {
         package_manager: Option<String>,
     },
     /// Save the current open project's files as a new template revision.
-    Checkpoint {
+    Create {
         /// Name for the reusable template.
         #[arg(value_name = "name", add = ArgValueCompleter::new(complete_template_names))]
         name: String,
@@ -339,13 +339,13 @@ fn run() -> Result<()> {
                     Some(&output::size(template.logical_size)),
                 );
             }
-            TemplateCommand::Checkpoint { name } => {
+            TemplateCommand::Create { name } => {
                 let target = std::env::current_dir()?;
                 let template = output::progress(format!("Capturing {name}…"), || {
-                    engine.template_checkpoint(&name, &target)
+                    engine.template_create(&name, &target)
                 })?;
                 output::success(
-                    "Checkpoint captured",
+                    "Created template",
                     &format!("{}@{}", template.name, template.revision),
                     Some(&output::size(template.logical_size)),
                 );

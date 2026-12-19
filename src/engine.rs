@@ -277,7 +277,7 @@ impl Engine {
     }
 
     /// Capture a reusable template from the saved files in the active workspace.
-    pub fn template_checkpoint(&self, name: &str, target: &Path) -> Result<TemplateInfo> {
+    pub fn template_create(&self, name: &str, target: &Path) -> Result<TemplateInfo> {
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
         let directory = fs::canonicalize(target)?;
@@ -286,7 +286,7 @@ impl Engine {
             .iter()
             .find(|(_, session)| session.target == directory)
             .map(|(id, session)| (id.clone(), session.clone()))
-            .context("run template checkpoint from the root of an open workspace")?;
+            .context("run devspace template create from the root of an open workspace")?;
         ensure!(
             matches!(session.phase, Phase::Open),
             "workspace has an interrupted operation; run devspace recover first"
@@ -313,7 +313,7 @@ impl Engine {
         self.publish_template(&mut registry, &info)?;
         self.log(
             &instance_id,
-            "checkpoint",
+            "template_create",
             &format!("{}@{}", info.name, info.revision),
         )?;
         Ok(info)

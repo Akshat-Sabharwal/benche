@@ -29,7 +29,7 @@ fn inspect(data: &Path, cwd: &Path, name: &str) -> Value {
 }
 
 #[test]
-fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
+fn template_create_captures_live_files_and_keeps_independent_revisions() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let data = root.join("data");
@@ -64,7 +64,7 @@ fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
     fs::write(work.join("src/cache/temp"), "discarded").unwrap();
     fs::write(work.join("outside"), "unlisted").unwrap();
     let before = inspect(&data, root, "project");
-    assert!(ok(&data, &work, &["template", "checkpoint", "checkpoint"]).contains("checkpoint@1"));
+    assert!(ok(&data, &work, &["template", "create", "checkpoint"]).contains("checkpoint@1"));
     assert_eq!(
         fs::read_to_string(work.join("src/main.js")).unwrap(),
         "first checkpoint"
@@ -79,7 +79,7 @@ fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|event| event["event"] == "checkpoint" && event["detail"] == "checkpoint@1")
+            .any(|event| event["event"] == "template_create" && event["detail"] == "checkpoint@1")
     );
 
     // A root configuration specifies the policy for the new revision.
@@ -87,7 +87,7 @@ fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
     fs::write(work.join("config.devspace.yaml"), config).unwrap();
     fs::write(work.join("src/main.js"), "second checkpoint").unwrap();
     fs::remove_file(work.join("src/remove.js")).unwrap();
-    assert!(ok(&data, &work, &["template", "checkpoint", "checkpoint"]).contains("checkpoint@2"));
+    assert!(ok(&data, &work, &["template", "create", "checkpoint"]).contains("checkpoint@2"));
     assert_eq!(
         fs::read_to_string(work.join("config.devspace.yaml")).unwrap(),
         config
@@ -125,7 +125,7 @@ fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
         "later changes"
     );
     fs::write(work.join("config.devspace.yaml"), "exclusions: [\n").unwrap();
-    let invalid = run(&data, &work, &["template", "checkpoint", "checkpoint"]);
+    let invalid = run(&data, &work, &["template", "create", "checkpoint"]);
     assert!(!invalid.status.success());
     assert!(
         !run(
@@ -138,7 +138,7 @@ fn checkpoint_captures_live_files_and_keeps_independent_revisions() {
     );
     assert_eq!(inspect(&data, root, "project")["state"], "open");
     assert!(
-        !run(&data, root, &["template", "checkpoint", "outside"])
+        !run(&data, root, &["template", "create", "outside"])
             .status
             .success()
     );

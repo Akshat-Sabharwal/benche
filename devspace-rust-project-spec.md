@@ -126,7 +126,7 @@ For Node templates, record pnpm as the default package manager, respecting expli
 
 Reusable templates may include a root `config.devspace.yaml` configuration with a format version, description, package manager, exclusions and inclusions. Capture the resolved configuration outside the template tree and omit the root YAML file from instances made using these templates. Recognize legacy `devspace.yaml` configurations when the canonical filename is absent. An empty inclusion list preserves all supported paths subject to exclusions. A populated inclusion list saves only matching files and directory subtrees along with their ancestors, with exclusions applied afterward. Pin the file policy to the imported revision; explicit import package-manager options override the YAML preference.
 
-Checkpointing an open workspace captures its current saved files as a reusable immutable template revision without closing the session. Use the root template configuration when present; otherwise inherit the current instance's file policy and template package-manager preference. Repeating a checkpoint under the same template name creates a new revision.
+Creating a template from an open workspace captures its current saved files as a reusable immutable template revision without closing the session. Use the root template configuration when present; otherwise inherit the current instance's file policy and template package-manager preference. Repeating the command under the same template name creates a new revision.
 
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
@@ -238,7 +238,7 @@ devspace rename <name> <new-name>
 devspace rm <name> [--volumes]
 devspace recover
 devspace template add <name> <src-dir> [--exclude <path>]... [--package-manager <name>]
-devspace template checkpoint <name>
+devspace template create <name>
 devspace template ls
 devspace template rm <name-or-revision>
 devspace tui
