@@ -83,6 +83,11 @@ fn javascript_runtime_choices_generate_matching_files() {
                 if runtime == "node" && typescript {
                     assert_eq!(manifest["scripts"]["start"], "tsx src/main.ts");
                     assert!(root.join("tsconfig.json").is_file());
+                    assert!(
+                        fs::read_to_string(root.join("pnpm-workspace.yaml"))
+                            .unwrap()
+                            .contains("esbuild: true")
+                    );
                 }
             }
         }

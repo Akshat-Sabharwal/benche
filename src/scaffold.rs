@@ -466,6 +466,15 @@ async fn main() -> std::io::Result<()> {
         let mut package = serde_json::json!({"name":name,"version":"0.1.0","private":true,"type":"module","scripts":scripts,"dependencies":dependencies,"devDependencies":dev});
         if self.package_manager == "pnpm" {
             package["packageManager"] = "pnpm@12.18.0".into();
+            if self.typescript {
+                // tsx uses esbuild's platform-specific binary. Permit only the
+                // known starter dependency's build script.
+                write(
+                    root,
+                    "pnpm-workspace.yaml",
+                    "allowBuilds:\n  esbuild: true\n  fsevents: false\n",
+                )?;
+            }
         }
         write(
             root,
