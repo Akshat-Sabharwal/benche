@@ -46,11 +46,11 @@ pub(crate) fn directory() -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|home| home.join(".config"))
         })
-        .map(|path| path.join("devspace"))
+        .map(|path| path.join("benche"))
 }
 
 pub(crate) fn default_storage() -> Result<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
+    let path = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
@@ -59,8 +59,13 @@ pub(crate) fn default_storage() -> Result<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|home| home.join(".local/share"))
         })
-        .map(|path| path.join("devspace"))
-        .context("set XDG_DATA_HOME or HOME")
+        .map(|path| path.join("benche"))
+        .context("set XDG_DATA_HOME or HOME")?;
+    let legacy = path.with_file_name("devspace");
+    if !path.join("registry.json").exists() && legacy.join("registry.json").exists() {
+        return Ok(legacy);
+    }
+    Ok(path)
 }
 
 pub(crate) fn read() -> Result<GlobalConfig> {
@@ -68,9 +73,15 @@ pub(crate) fn read() -> Result<GlobalConfig> {
         return Ok(GlobalConfig::default());
     };
     let path = directory.join("config.json");
-    if !path.exists() {
-        return Ok(GlobalConfig::default());
-    }
+    let path = if path.exists() {
+        path
+    } else {
+        let legacy = directory.with_file_name("devspace").join("config.json");
+        if !legacy.exists() {
+            return Ok(GlobalConfig::default());
+        }
+        legacy
+    };
     let config: GlobalConfig = read_json(&path)?;
     check_version(config.version)?;
     ensure!(

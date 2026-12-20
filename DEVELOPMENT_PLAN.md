@@ -1,8 +1,8 @@
-# Devspace development plan
+# Benche development plan
 
 ## Architecture
 
-Use one Cargo package with a reusable library and the `devspace` executable. The library owns the workspace lifecycle and persistent state. The CLI and TUI are two entry points into the same engine.
+Use one Cargo package with a reusable library and the `benche` executable. The library owns the workspace lifecycle and persistent state. The CLI and TUI are two entry points into the same engine.
 
 ```mermaid
 flowchart TD
@@ -10,7 +10,8 @@ flowchart TD
     TUI --> Engine
     Engine --> Store[Registry and storage]
     Engine --> Tree[Filesystem and deltas]
-    Engine --> Compose[Compose adapter]
+    Engine --> Scaffold[Built-in starter generation]
+    CLI --> Tools[Toolchain setup]
     Store --> Data[Private data directory]
     Tree --> Workspace[Working directory]
 ```
@@ -20,7 +21,7 @@ flowchart TD
 | Engine | Instance and template operations, lifecycle transitions, validation and recovery |
 | Registry and storage | Versioned JSON, stable IDs, immutable template revisions, delta generations, session history and locking |
 | Filesystem and deltas | Scan, hash, compare and materialize trees, preserve supported metadata and verify cleanup |
-| Compose adapter | Optional infrastructure startup, inspection, teardown and resource ownership |
+| Scaffolding | Language-specific starters, private baselines and environment setup |
 | CLI | Command parsing, compact listings, structured inspection, operation feedback, JSON output and shell completion |
 | TUI | Namespace navigation, instance details, actions and responsive operation feedback |
 
@@ -46,19 +47,19 @@ Complete the CLI contract, including template revision management, namespace lis
 
 ### 3. Terminal interface
 
-Begin after the core CLI has been validated with the user. Build the Ratatui dashboard over the established library. Provide searchable namespace and flat views, overview, files, infrastructure and log tabs, template management and lifecycle actions with confirmations. Use on-demand refresh and background workers for expensive operations.
+Begin after the core CLI has been validated with the user. Build the Ratatui dashboard over the established library. Provide searchable namespace and flat views, overview, files, configuration and log tabs, template management and lifecycle actions with confirmations. Use on-demand refresh and background workers for expensive operations.
 
 **Milestone outcome:** CLI and TUI expose consistent operations, validation, status and size measurements through the same engine.
 
 ### 4. Release validation
 
-Run the full acceptance suite against isolated temporary data stores and working directories, including real Git repositories and optional Compose integration tests. Measure startup, materialization and close times, and persistent space savings across representative Go and Node/TypeScript projects. Resolve issues found through daily use before considering further optimization.
+Run the full acceptance suite against isolated temporary data stores and working directories, including real Git repositories. Measure startup, materialization and close times, and persistent space savings across representative Go and Node/TypeScript projects. Resolve issues found through daily use before considering further optimization.
 
 **Milestone outcome:** A single Linux-first executable whose supported workflows, recovery behavior and storage efficiency have been verified.
 
-### Deferred. Docker Compose integration
+### 5. Project scaffolding
 
-Add the optional Compose adapter in a future milestone, after the core CLI is validated.
+Provide interactive forms for backend project options and built-in starters for Go, Rust, C, C++, JavaScript/TypeScript, Java and Python. Capture generated projects as private templates and recreate excluded dependencies when opening scaffolded workspaces.
 
 ## Engineering and Git workflow
 
@@ -68,4 +69,4 @@ Add the optional Compose adapter in a future milestone, after the core CLI is va
 - Run formatting, linting and relevant tests before committing implementation changes. Keep the main branch in a working state.
 - Preserve user project Git repositories as ordinary workspace data.
 
-The v1 scope and acceptance criteria remain those of [the project specification](devspace-rust-project-spec.md).
+The v1 scope and acceptance criteria remain those of [the project specification](benche-rust-project-spec.md).

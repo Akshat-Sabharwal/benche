@@ -3,7 +3,7 @@ use std::{path::Path, process::Command};
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_devspace"))
+    let output = Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -83,11 +83,11 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
     assert!(!scoped_tree.contains("virtual") && !scoped_tree.contains("other"));
     assert!(run(&data, root, &["ls", "n:m:q:r"]).contains("No workspaces under"));
 
-    let completions = Command::new(env!("CARGO_BIN_EXE_devspace"))
-        .env("DEVSPACE_COMPLETE", "zsh")
-        .env("DEVSPACE_DATA_DIR", &data)
+    let completions = Command::new(env!("CARGO_BIN_EXE_benche"))
+        .env("BENCHE_COMPLETE", "zsh")
+        .env("BENCHE_DATA_DIR", &data)
         .env("_CLAP_COMPLETE_INDEX", "2")
-        .args(["--", "devspace", "ls", "n:"])
+        .args(["--", "benche", "ls", "n:"])
         .current_dir(root)
         .output()
         .unwrap();
@@ -101,7 +101,7 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
 }
 
 fn fails(data: &Path, cwd: &Path, args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_devspace"))
+    let output = Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)

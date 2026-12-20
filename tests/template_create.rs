@@ -7,7 +7,7 @@ use std::{
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_devspace"))
+    Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -45,7 +45,7 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
     fs::write(source.join("src/remove.js"), "old").unwrap();
     fs::write(source.join("package.json"), "{}\n").unwrap();
     fs::write(
-        source.join("config.devspace.yaml"),
+        source.join("config.benche.yaml"),
         "package_manager: pnpm\ninclusions: [src, package.json]\nexclusions: [cache]\n",
     )
     .unwrap();
@@ -84,12 +84,12 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
 
     // A root configuration specifies the policy for the new revision.
     let config = "package_manager: yarn\ninclusions: [src, outside]\nexclusions: [cache]\n";
-    fs::write(work.join("config.devspace.yaml"), config).unwrap();
+    fs::write(work.join("config.benche.yaml"), config).unwrap();
     fs::write(work.join("src/main.js"), "second checkpoint").unwrap();
     fs::remove_file(work.join("src/remove.js")).unwrap();
     assert!(ok(&data, &work, &["template", "create", "checkpoint"]).contains("checkpoint@2"));
     assert_eq!(
-        fs::read_to_string(work.join("config.devspace.yaml")).unwrap(),
+        fs::read_to_string(work.join("config.benche.yaml")).unwrap(),
         config
     );
     fs::write(work.join("src/main.js"), "later changes").unwrap();
@@ -118,13 +118,13 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
     assert!(!latest.join("src/remove.js").exists());
     assert!(!latest.join("package.json").exists());
     assert!(latest.join("outside").exists());
-    assert!(!latest.join("config.devspace.yaml").exists() && !latest.join("src/cache").exists());
+    assert!(!latest.join("config.benche.yaml").exists() && !latest.join("src/cache").exists());
     assert_eq!(inspect(&data, root, "latest")["package_manager"], "yarn");
     assert_eq!(
         fs::read_to_string(work.join("src/main.js")).unwrap(),
         "later changes"
     );
-    fs::write(work.join("config.devspace.yaml"), "exclusions: [\n").unwrap();
+    fs::write(work.join("config.benche.yaml"), "exclusions: [\n").unwrap();
     let invalid = run(&data, &work, &["template", "create", "checkpoint"]);
     assert!(!invalid.status.success());
     assert!(
@@ -154,7 +154,7 @@ fn legacy_config_is_read_but_new_templates_use_canonical_filename() {
     fs::create_dir(&source).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(
-        source.join("devspace.yaml"),
+        source.join("benche.yaml"),
         "package_manager: yarn\nexclusions: [skip]\n",
     )
     .unwrap();
@@ -171,7 +171,7 @@ fn legacy_config_is_read_but_new_templates_use_canonical_filename() {
         .unwrap()
         .unwrap()
         .path();
-    assert!(stored.join("config.devspace.yaml").is_file());
+    assert!(stored.join("config.benche.yaml").is_file());
     ok(
         &data,
         &work,
@@ -184,7 +184,7 @@ fn legacy_config_is_read_but_new_templates_use_canonical_filename() {
     assert!(work.join("keep").exists());
     assert!(
         !work.join("skip").exists()
-            && !work.join("devspace.yaml").exists()
-            && !work.join("config.devspace.yaml").exists()
+            && !work.join("benche.yaml").exists()
+            && !work.join("config.benche.yaml").exists()
     );
 }

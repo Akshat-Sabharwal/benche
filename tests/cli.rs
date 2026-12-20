@@ -10,7 +10,7 @@ use std::{
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_devspace"))
+    Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -41,24 +41,24 @@ fn close_and_reopen_from_same_integrated_terminal() {
 
     let out = Command::new("sh")
         .env("TERM_PROGRAM", "vscode")
-        .env("DEVSPACE_DATA_DIR", temp.path().join("data"))
-        .env("DEVSPACE_BIN", env!("CARGO_BIN_EXE_devspace"))
+        .env("BENCHE_DATA_DIR", temp.path().join("data"))
+        .env("BENCHE_BIN", env!("CARGO_BIN_EXE_benche"))
         .current_dir(&work)
         .args([
             "-eu",
             "-c",
             r#"
             original_directory=$(pwd -P)
-            "$DEVSPACE_BIN" create editor:project --open
+            "$BENCHE_BIN" create editor:project --open
             printf 'saved changes\n' > note.txt
             exec 3<note.txt
-            "$DEVSPACE_BIN" close
+            "$BENCHE_BIN" close
             test "$(pwd -P)" = "$original_directory"
             test ! -e note.txt
             test "$(cat <&3)" = 'saved changes'
-            "$DEVSPACE_BIN" open editor:project
+            "$BENCHE_BIN" open editor:project
             test "$(cat note.txt)" = 'saved changes'
-            "$DEVSPACE_BIN" close
+            "$BENCHE_BIN" close
             test "$(pwd -P)" = "$original_directory"
             "#,
         ])

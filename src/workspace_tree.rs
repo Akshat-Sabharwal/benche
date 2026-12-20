@@ -1,4 +1,4 @@
-use devspace::InstanceInfo;
+use benche::InstanceInfo;
 use std::collections::BTreeMap;
 
 pub(crate) struct Namespace<'a> {

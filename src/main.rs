@@ -2,12 +2,14 @@ mod inline_inspector;
 mod inline_terminal;
 mod output;
 mod palette;
+mod scaffold_form;
+mod toolchain;
 mod workspace_tree;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use benche::{Engine, InstanceInfo, Language};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
-use devspace::Engine;
 use output::{FileViewOptions, InspectView};
 use std::{
     ffi::{OsStr, OsString},
@@ -18,7 +20,7 @@ use std::{
 
 #[derive(Parser)]
 #[command(
-    name = "devspace",
+    name = "benche",
     version,
     about = "Manage local development workspaces"
 )]
@@ -36,7 +38,7 @@ enum Command {
     Create {
         #[arg(value_name = "name", required = true)]
         names: Vec<String>,
-        #[arg(long, add = ArgValueCompleter::new(complete_templates))]
+        #[arg(long, add = ArgValueCompleter::new(complete_create_templates))]
         template: Option<String>,
         #[arg(
             long,
@@ -54,6 +56,31 @@ enum Command {
             help = "Omit matching names or relative paths from saved workspaces (repeatable)"
         )]
         exclusions: Vec<String>,
+        /// Use the built-in starter's default options without the form.
+        #[arg(long)]
+        defaults: bool,
+        /// Install missing tools for the selected starter.
+        #[arg(long)]
+        install_tools: bool,
+    },
+    /// Configure a built-in backend project using an interactive form.
+    Scaffold {
+        name: String,
+        #[arg(long, value_parser = ["go", "rust", "cpp", "c", "js", "java", "python"])]
+        language: Option<String>,
+        #[arg(long)]
+        open: bool,
+        #[arg(long, value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        defaults: bool,
+        #[arg(long)]
+        install_tools: bool,
+    },
+    /// Recreate the current scaffolded project's development environment.
+    Setup {
+        #[arg(long)]
+        install_tools: bool,
     },
     /// Open a saved workspace in an empty directory.
     Open {
@@ -62,6 +89,9 @@ enum Command {
         /// Target directories, in the same order as the workspace names.
         #[arg(long = "path", value_hint = ValueHint::DirPath)]
         paths: Vec<PathBuf>,
+        /// Install tools needed by scaffolded workspaces.
+        #[arg(long)]
+        install_tools: bool,
     },
     /// Save the active workspace and clear its working files.
     Close {
@@ -73,6 +103,8 @@ enum Command {
     Switch {
         #[arg(value_name = "name", add = ArgValueCompleter::new(complete_instances))]
         name: String,
+        #[arg(long)]
+        install_tools: bool,
     },
     /// List workspaces and their current status.
     Ls {
@@ -86,7 +118,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect workspace files, declared services, configuration and history.
+    /// Inspect workspace files, configuration and history.
     Inspect {
         #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_instances))]
         names: Vec<String>,
@@ -124,7 +156,7 @@ enum Command {
         #[command(subcommand)]
         command: TemplateCommand,
     },
-    /// Configure global Devspace settings.
+    /// Configure global Benche settings.
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -212,6 +244,20 @@ fn complete_spaces(current: &OsStr) -> Vec<CompletionCandidate> {
     matching_candidates(spaces.into_iter().collect(), current)
 }
 
+fn complete_create_templates(current: &OsStr) -> Vec<CompletionCandidate> {
+    let mut names = Engine::completion_names(completion_data_dir())
+        .map(|(_, templates)| templates)
+        .unwrap_or_default();
+    for language in Language::ALL {
+        names.push(format!("builtin:{}", language.name()));
+        if !names.iter().any(|name| name == language.name()) {
+            names.push(language.name().into());
+        }
+    }
+    names.push("builtin".into());
+    matching_candidates(names, current)
+}
+
 fn complete_templates(current: &OsStr) -> Vec<CompletionCandidate> {
     let Ok((_, templates)) = Engine::completion_names(completion_data_dir()) else {
         return vec![];
@@ -254,15 +300,85 @@ fn opening_paths(names: &[String], mut paths: Vec<PathBuf>) -> Result<Vec<PathBu
     Ok(paths)
 }
 
+fn prepare_environment(engine: &Engine, info: &InstanceInfo, install_tools: bool) -> Result<()> {
+    if let (Some(spec), Some(_)) = (&info.scaffold, &info.path) {
+        println!("Preparing {} environment…", spec.language.label());
+        engine.with_open_workspace(&info.name, |path| toolchain::setup(spec, path, install_tools)).with_context(|| {
+            format!("workspace {} is open; retry environment setup from its root with benche setup --install-tools", info.name)
+        })?;
+        output::success("Environment ready", &info.name, None);
+    }
+    Ok(())
+}
+
+fn created(info: &InstanceInfo) {
+    let detail = info.path.as_ref().map_or_else(
+        || "closed".into(),
+        |path| format!("open · {}", output::location(path)),
+    );
+    output::success(
+        if info.incognito {
+            "Created temporary workspace"
+        } else {
+            "Created workspace"
+        },
+        &info.name,
+        Some(&detail),
+    );
+}
+
+fn builtin_language(engine: &Engine, template: Option<&str>) -> Result<Option<Option<Language>>> {
+    let Some(template) = template else {
+        return Ok(None);
+    };
+    if template == "builtin" {
+        return Ok(Some(None));
+    }
+    if template.starts_with("builtin:") {
+        return Ok(Some(Some(
+            Language::from_name(template).context("unknown built-in language")?,
+        )));
+    }
+    if let Some(language) = Language::from_name(template)
+        && !engine.templates()?.iter().any(|info| info.name == template)
+    {
+        return Ok(Some(Some(language)));
+    }
+    Ok(None)
+}
+
 fn run() -> Result<()> {
     // Shells register a completion function through this environment-only
     // protocol. Completing a line never runs a workspace command.
     CompleteEnv::with_factory(Cli::command)
-        .var("DEVSPACE_COMPLETE")
-        .bin("devspace")
-        .completer("devspace")
+        .var("BENCHE_COMPLETE")
+        .bin("benche")
+        .completer("benche")
         .complete();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Command::Scaffold {
+        name,
+        language,
+        open,
+        path,
+        defaults,
+        install_tools,
+    } = cli.command
+    {
+        cli.command = Command::Create {
+            names: vec![name],
+            template: Some(language.map_or_else(
+                || "builtin".into(),
+                |language| format!("builtin:{language}"),
+            )),
+            open: open || path.is_some(),
+            incognito: false,
+            paths: path.into_iter().collect(),
+            exclusions: vec![],
+            defaults,
+            install_tools,
+        };
+    }
     if let Command::Config {
         command: ConfigCommand::Storage { path },
     } = &cli.command
@@ -292,6 +408,8 @@ fn run() -> Result<()> {
             incognito,
             paths,
             exclusions,
+            defaults,
+            install_tools,
         } => {
             let paths = if open || incognito {
                 opening_paths(&names, paths)?
@@ -299,35 +417,76 @@ fn run() -> Result<()> {
                 ensure!(paths.is_empty(), "--path requires --open or --incognito");
                 paths
             };
-            let infos = output::progress("Creating workspaces…", || {
-                engine.create_many(&names, template.as_deref(), exclusions, incognito, &paths)
-            })?;
+            let (infos, install_tools) = if let Some(language) =
+                builtin_language(&engine, template.as_deref())?
+            {
+                let Some((spec, install_tools)) =
+                    scaffold_form::run(&names.join(", "), language, defaults, install_tools)?
+                else {
+                    println!("Cancelled");
+                    return Ok(());
+                };
+                if !paths.is_empty() || install_tools {
+                    toolchain::ensure_tools(&spec, install_tools)?;
+                }
+                (
+                    output::progress("Scaffolding workspaces…", || {
+                        engine.create_scaffold_many(&names, &spec, exclusions, incognito, &paths)
+                    })?,
+                    install_tools,
+                )
+            } else {
+                (
+                    output::progress("Creating workspaces…", || {
+                        engine.create_many(
+                            &names,
+                            template.as_deref(),
+                            exclusions,
+                            incognito,
+                            &paths,
+                        )
+                    })?,
+                    install_tools,
+                )
+            };
             for info in infos {
-                let detail = info.path.as_ref().map_or_else(
-                    || "closed".into(),
-                    |path| format!("open · {}", output::location(path)),
-                );
-                output::success(
-                    if info.incognito {
-                        "Created temporary workspace"
-                    } else {
-                        "Created workspace"
-                    },
-                    &info.name,
-                    Some(&detail),
-                );
+                created(&info);
+                prepare_environment(&engine, &info, install_tools)?;
             }
         }
-        Command::Open { names, paths } => {
+        Command::Open {
+            names,
+            paths,
+            install_tools,
+        } => {
             let paths = opening_paths(&names, paths)?;
-            // Each directory has an independent recoverable session.
+            for name in &names {
+                if let Some(spec) = engine.inspect(name)?.scaffold {
+                    toolchain::ensure_tools(&spec, install_tools)?;
+                }
+            }
             for info in
                 output::progress("Opening workspaces…", || engine.open_many(&names, &paths))?
             {
                 let location = info.path.as_ref().map(|path| output::location(path));
                 output::success("Opened", &info.name, location.as_deref());
+                prepare_environment(&engine, &info, install_tools)?;
             }
         }
+        Command::Setup { install_tools } => {
+            let cwd = std::env::current_dir()?.canonicalize()?;
+            let info = engine
+                .list_overview()?
+                .into_iter()
+                .find(|info| info.state == "open" && info.path.as_ref() == Some(&cwd))
+                .context("run benche setup in the root of an open workspace")?;
+            ensure!(
+                info.scaffold.is_some(),
+                "workspace has no built-in scaffold environment"
+            );
+            prepare_environment(&engine, &info, install_tools)?;
+        }
+        Command::Scaffold { .. } => unreachable!(),
         Command::Close { names } => {
             let infos = output::progress("Saving workspaces…", || {
                 if names.is_empty() {
@@ -348,12 +507,19 @@ fn run() -> Result<()> {
                 }
             }
         }
-        Command::Switch { name } => {
+        Command::Switch {
+            name,
+            install_tools,
+        } => {
+            if let Some(spec) = engine.inspect(&name)?.scaffold {
+                toolchain::ensure_tools(&spec, install_tools)?;
+            }
             let info = output::progress("Switching workspace…", || {
                 engine.switch(&name, &std::env::current_dir()?)
             })?;
             let location = info.path.as_ref().map(|path| output::location(path));
             output::success("Opened", &info.name, location.as_deref());
+            prepare_environment(&engine, &info, install_tools)?;
         }
         Command::Ls { spaces, tree, json } => {
             let instances = engine.list_under_many(&spaces, json)?;
@@ -405,9 +571,8 @@ fn run() -> Result<()> {
                         InspectView::Summary => serde_json::to_value(details)?,
                         InspectView::Overview => serde_json::to_value(&details.info)?,
                         InspectView::Files => serde_json::to_value(&details.files)?,
-                        InspectView::Services => serde_json::to_value(&details.infrastructure)?,
                         InspectView::Config => {
-                            serde_json::json!({"package_manager": details.info.package_manager, "inclusions": details.info.inclusions, "exclusions": details.info.exclusions, "template_config_excluded": details.info.template_config_excluded})
+                            serde_json::json!({"package_manager": details.info.package_manager, "inclusions": details.info.inclusions, "exclusions": details.info.exclusions, "template_config_excluded": details.info.template_config_excluded, "scaffold": details.info.scaffold})
                         }
                         InspectView::History => serde_json::to_value(&details.history)?,
                     })
@@ -507,7 +672,10 @@ fn run() -> Result<()> {
                     );
                 }
             }
-            TemplateCommand::Ls => output::templates(&engine.templates()?),
+            TemplateCommand::Ls => {
+                output::builtin_templates();
+                output::templates(&engine.templates()?);
+            }
             TemplateCommand::Rm { names } => {
                 output::progress("Removing templates…", || {
                     engine.template_remove_many(&names)
@@ -523,7 +691,11 @@ fn run() -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let spacing = io::stdout().is_terminal() && std::env::var_os("BENCHE_COMPLETE").is_none();
+    if spacing {
+        println!();
+    }
+    let result = match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             if io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
@@ -536,5 +708,9 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    };
+    if spacing {
+        println!();
     }
+    result
 }

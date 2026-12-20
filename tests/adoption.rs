@@ -10,7 +10,7 @@ use std::{
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_devspace"))
+    Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)

@@ -3,12 +3,12 @@ use crate::{
     workspace_tree::WorkspaceTree,
 };
 use anyhow::{Result, ensure};
+use benche::{FileInfo, InstanceInfo, Language, TemplateInfo, WorkspaceDetails};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use comfy_table::{
     Attribute, Cell, CellAlignment, Color, ContentArrangement, Table, presets::NOTHING,
 };
-use devspace::{FileInfo, InstanceInfo, TemplateInfo, WorkspaceDetails};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::{
     collections::BTreeMap,
@@ -23,7 +23,6 @@ pub enum InspectView {
     Summary,
     Overview,
     Files,
-    Services,
     Config,
     History,
 }
@@ -258,7 +257,7 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
         if let Some(scope) = scope {
             println!("No workspaces under {scope}.");
         } else {
-            println!("No workspaces yet. Create one with devspace create <name>.");
+            println!("No workspaces yet. Create one with benche create <name>.");
         }
         return;
     }
@@ -298,6 +297,19 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
         }
     }
     println!("{list}");
+}
+
+pub fn builtin_templates() {
+    heading("Built-in starters");
+    let mut list = columns(&["Template", "Language"]);
+    for language in Language::ALL {
+        list.add_row([
+            Cell::new(format!("builtin:{}", language.name())),
+            Cell::new(language.label()),
+        ]);
+    }
+    println!("{list}");
+    heading("Saved templates");
 }
 
 pub fn templates(templates: &[TemplateInfo]) {
@@ -598,83 +610,6 @@ fn files(details: &WorkspaceDetails, full: bool, options: &FileViewOptions) {
     }
 }
 
-fn services(details: &WorkspaceDetails, full: bool) {
-    let infra = &details.infrastructure;
-    let Some(compose_file) = &infra.compose_file else {
-        println!("  {}", dim("No services declared"));
-        return;
-    };
-    println!(
-        "  {}",
-        dim(&format!("{} · declared configuration", safe(compose_file)))
-    );
-    if let Some(error) = &infra.error {
-        println!("  {}", paint(&safe(error), &FAILURE.ansi(false)));
-        return;
-    }
-    if infra.services.is_empty() {
-        println!("  {}", dim("No services declared"));
-    }
-    for service in infra
-        .services
-        .iter()
-        .take(if full { usize::MAX } else { 4 })
-    {
-        let definition = service
-            .image
-            .as_ref()
-            .map(|image| safe(image))
-            .or_else(|| {
-                service
-                    .build
-                    .as_ref()
-                    .map(|build| format!("build {}", safe(build)))
-            })
-            .unwrap_or_default();
-        print!("  {}", paint(&safe(&service.name), &ACCENT.ansi(true)));
-        if !definition.is_empty() {
-            print!("  {definition}");
-        }
-        if !service.ports.is_empty() {
-            print!("  {}", dim(&safe(&service.ports.join(", "))));
-        }
-        println!();
-        if full {
-            if let Some(build) = &service.build
-                && service.image.is_some()
-            {
-                println!("    Build  {}", safe(build));
-            }
-            for (label, values) in [
-                ("Depends on", &service.depends_on),
-                ("Volumes", &service.volumes),
-                ("Networks", &service.networks),
-            ] {
-                if !values.is_empty() {
-                    println!("    {}  {}", dim(label), safe(&values.join(", ")));
-                }
-            }
-        }
-    }
-    if !full && infra.services.len() > 4 {
-        println!(
-            "  {}",
-            dim(&format!(
-                "… {} more · --view services",
-                infra.services.len() - 4
-            ))
-        );
-    }
-    if full {
-        if !infra.volumes.is_empty() {
-            property("Declared volumes", &infra.volumes.join(", "));
-        }
-        if !infra.networks.is_empty() {
-            property("Declared networks", &infra.networks.join(", "));
-        }
-    }
-}
-
 fn compact_paths(paths: &[String], full: bool, default: &str) -> String {
     if paths.is_empty() {
         return default.into();
@@ -697,7 +632,25 @@ fn config(details: &WorkspaceDetails, full: bool) {
     );
     property("Exclusions", &compact_paths(&info.exclusions, full, "-"));
     if info.template_config_excluded && full {
-        property("Source", "config.devspace.yaml · template revision");
+        property("Source", "config.benche.yaml · template revision");
+    }
+    if let Some(spec) = &info.scaffold {
+        property("Language", spec.language.label());
+        property("Framework", &spec.framework);
+        if !spec.runtime.is_empty() {
+            property("Runtime", &spec.runtime);
+            property(
+                "Source language",
+                if spec.typescript {
+                    "TypeScript"
+                } else {
+                    "JavaScript"
+                },
+            );
+        }
+        if !spec.build_tool.is_empty() {
+            property("Build tool", &spec.build_tool);
+        }
     }
 }
 
@@ -743,15 +696,13 @@ pub fn inspect(details: &WorkspaceDetails, view: InspectView, file_options: &Fil
             overview(details, false);
             heading("Files");
             files(details, false, file_options);
-            heading("Services");
-            services(details, false);
             heading("Config");
             config(details, false);
             heading("History");
             history(details, false);
             println!(
                 "\n{}",
-                dim("Details: --view overview | files | services | config | history")
+                dim("Details: --view overview | files | config | history")
             );
         }
         InspectView::Overview => {
@@ -761,10 +712,6 @@ pub fn inspect(details: &WorkspaceDetails, view: InspectView, file_options: &Fil
         InspectView::Files => {
             heading("Files");
             files(details, true, file_options);
-        }
-        InspectView::Services => {
-            heading("Services");
-            services(details, true);
         }
         InspectView::Config => {
             heading("Config");

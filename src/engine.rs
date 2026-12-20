@@ -1,5 +1,5 @@
 use crate::{
-    config,
+    ScaffoldSpec, config,
     inspection::{self, WorkspaceDetails},
     store::*,
     tree::{self, Entry, Manifest},
@@ -16,6 +16,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[derive(Clone, Copy)]
+enum CreationSource<'a> {
+    Template(Option<&'a str>),
+    Scaffold(&'a ScaffoldSpec),
+}
+
 /// Local workspace operations. All operations share an advisory state lock.
 pub struct Engine {
     root: PathBuf,
@@ -25,7 +31,7 @@ pub struct Engine {
 impl Engine {
     fn data_directory(data_dir: Option<PathBuf>) -> Result<PathBuf> {
         if let Some(path) =
-            data_dir.or_else(|| std::env::var_os("DEVSPACE_DATA_DIR").map(PathBuf::from))
+            data_dir.or_else(|| std::env::var_os("BENCHE_DATA_DIR").map(PathBuf::from))
         {
             return Ok(path);
         }
@@ -98,7 +104,7 @@ impl Engine {
                 !destination.exists()
                     || destination.join("registry.json").is_file()
                     || fs::read_dir(&destination)?.next().is_none(),
-                "destination must be empty or an existing Devspace store"
+                "destination must be empty or an existing Benche store"
             );
             Self::new(Some(destination.clone()))?;
             settings.storage = Some(destination.clone());
@@ -162,7 +168,7 @@ impl Engine {
                 Some(lock)
             } else {
                 let stage = tempfile::Builder::new()
-                    .prefix(".devspace-move-")
+                    .prefix(".benche-move-")
                     .tempdir_in(parent)?;
                 tree::materialize(stage.path(), &manifest, |relative, _| {
                     Ok(source.join(relative))
@@ -249,7 +255,7 @@ impl Engine {
     }
 
     pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
-        let global_lock = if data_dir.is_none() && std::env::var_os("DEVSPACE_DATA_DIR").is_none() {
+        let global_lock = if data_dir.is_none() && std::env::var_os("BENCHE_DATA_DIR").is_none() {
             config::lock(false)?
         } else {
             None
@@ -411,6 +417,7 @@ impl Engine {
             description: None,
             template_config: false,
             owner: None,
+            scaffold: None,
         }
     }
     fn resolve_template(registry: &Registry, name: &str) -> Result<TemplateInfo> {
@@ -513,10 +520,10 @@ impl Engine {
             .iter()
             .find(|(_, session)| session.target == directory)
             .map(|(id, session)| (id.clone(), session.clone()))
-            .context("run devspace template create from the root of an open workspace")?;
+            .context("run benche template create from the root of an open workspace")?;
         ensure!(
             matches!(session.phase, Phase::Open),
-            "workspace has an interrupted operation; run devspace recover first"
+            "workspace has an interrupted operation; run benche recover first"
         );
         self.check_session(&session)?;
         let instance = self.instance(&instance_id)?;
@@ -531,13 +538,12 @@ impl Engine {
             exclusions: instance.exclusions.clone(),
             inclusions: instance.inclusions.clone(),
         };
+        let scaffold = template.and_then(|template| template.scaffold.clone());
         let mut infos = Vec::new();
         for name in names {
-            let info = self.capture_template(
-                &directory,
-                Self::new_template_revision(&registry, name, vec![], None)?,
-                Some(fallback.clone()),
-            )?;
+            let mut revision = Self::new_template_revision(&registry, name, vec![], None)?;
+            revision.scaffold = scaffold.clone();
+            let info = self.capture_template(&directory, revision, Some(fallback.clone()))?;
             Self::register_template(&mut registry, &info);
             infos.push(info);
         }
@@ -560,7 +566,10 @@ impl Engine {
         package_manager: Option<String>,
     ) -> Result<TemplateInfo> {
         validate_name(name)?;
-        ensure!(name != "empty", "empty is a reserved template name");
+        ensure!(
+            name != "empty" && !name.starts_with("builtin:"),
+            "reserved template name: {name}"
+        );
         let revision = registry
             .templates
             .iter()
@@ -581,6 +590,7 @@ impl Engine {
             description: None,
             template_config: true,
             owner: None,
+            scaffold: None,
         })
     }
 
@@ -600,7 +610,7 @@ impl Engine {
     ) -> Result<TemplateInfo> {
         ensure!(
             !directory.starts_with(&self.root) && !self.root.starts_with(directory),
-            "template directory overlaps Devspace storage"
+            "template directory overlaps Benche storage"
         );
         let identity = tree::identity(directory)?;
         let baseline = tree::scan(directory)?;
@@ -628,6 +638,18 @@ impl Engine {
         info.logical_size = logical_size(&entries);
         info.package_manager =
             detect_package_manager(directory, &entries, info.package_manager.take())?;
+        if let Some(spec) = &mut info.scaffold
+            && spec.language == crate::Language::Js
+            && let Some(manager) = &info.package_manager
+        {
+            if spec.managers().contains(&manager.as_str()) {
+                spec.package_manager = manager.clone();
+            } else {
+                // A different runtime's package manager requires a newly
+                // configured starter. Preserve the captured files as-is.
+                info.scaffold = None;
+            }
+        }
         let temp = tempfile::Builder::new()
             .prefix(".import-")
             .tempdir_in(self.root.join("templates"))?;
@@ -769,6 +791,42 @@ impl Engine {
         incognito: bool,
         targets: &[PathBuf],
     ) -> Result<Vec<InstanceInfo>> {
+        self.create_from(
+            names,
+            CreationSource::Template(template),
+            exclusions,
+            incognito,
+            targets,
+        )
+    }
+
+    /// Generate a private baseline for each requested project.
+    pub fn create_scaffold_many(
+        &self,
+        names: &[String],
+        spec: &ScaffoldSpec,
+        exclusions: Vec<String>,
+        incognito: bool,
+        targets: &[PathBuf],
+    ) -> Result<Vec<InstanceInfo>> {
+        spec.validate()?;
+        self.create_from(
+            names,
+            CreationSource::Scaffold(spec),
+            exclusions,
+            incognito,
+            targets,
+        )
+    }
+
+    fn create_from(
+        &self,
+        names: &[String],
+        source: CreationSource<'_>,
+        exclusions: Vec<String>,
+        incognito: bool,
+        targets: &[PathBuf],
+    ) -> Result<Vec<InstanceInfo>> {
         ensure!(!names.is_empty(), "provide at least one workspace name");
         ensure!(
             (targets.is_empty() && !incognito) || targets.len() == names.len(),
@@ -785,12 +843,14 @@ impl Engine {
             registry.instances.remove(name);
         }
         let exclusions = normalize_paths(exclusions)?;
-        Self::resolve_template(&registry, template.unwrap_or("empty"))?;
+        if let CreationSource::Template(template) = source {
+            Self::resolve_template(&registry, template.unwrap_or("empty"))?;
+        }
         let targets = self.validate_targets(&registry, targets)?;
         for target in &targets {
             if fs::read_dir(target)?.next().transpose()?.is_some() {
                 ensure!(
-                    template.is_none(),
+                    matches!(source, CreationSource::Template(None)),
                     "adopting a non-empty directory uses its existing files as the baseline; omit --template"
                 );
                 ensure!(
@@ -804,7 +864,7 @@ impl Engine {
             infos.push(self.create_locked(
                 &mut registry,
                 name,
-                template,
+                source,
                 exclusions.clone(),
                 incognito,
                 targets.get(index).cloned(),
@@ -818,7 +878,7 @@ impl Engine {
         &self,
         registry: &mut Registry,
         name: &str,
-        template: Option<&str>,
+        source: CreationSource<'_>,
         exclusions: Vec<String>,
         incognito: bool,
         target: Option<PathBuf>,
@@ -832,7 +892,7 @@ impl Engine {
         let template = if adopt {
             let directory = target.as_ref().context("missing adoption directory")?;
             ensure!(
-                template.is_none(),
+                matches!(source, CreationSource::Template(None)),
                 "adopting a non-empty directory uses its existing files as the baseline; omit --template"
             );
             ensure!(
@@ -857,6 +917,7 @@ impl Engine {
                     description: None,
                     template_config: false,
                     owner: Some(instance_id.clone()),
+                    scaffold: None,
                 },
                 None,
             )?;
@@ -864,7 +925,37 @@ impl Engine {
             registry.templates.push(info.clone());
             adopted_session = Some(session);
             info
+        } else if let CreationSource::Scaffold(spec) = source {
+            let directory = tempfile::tempdir()?;
+            spec.generate(directory.path(), name)?;
+            let info = self.capture_template(
+                directory.path(),
+                TemplateInfo {
+                    name: format!("builtin:{}", spec.language.name()),
+                    id: id(),
+                    revision: 1,
+                    logical_size: 0,
+                    exclusions: normalize_paths(
+                        spec.exclusions()
+                            .into_iter()
+                            .chain(exclusions.clone())
+                            .collect(),
+                    )?,
+                    inclusions: vec![],
+                    package_manager: spec.manager(),
+                    description: Some(format!("{} · {}", spec.language.label(), spec.framework)),
+                    template_config: true,
+                    owner: Some(instance_id.clone()),
+                    scaffold: Some(spec.clone()),
+                },
+                None,
+            )?;
+            registry.templates.push(info.clone());
+            info
         } else {
+            let CreationSource::Template(template) = source else {
+                unreachable!()
+            };
             Self::resolve_template(registry, template.unwrap_or("empty"))?
         };
         let exclusions = normalize_paths(
@@ -947,7 +1038,7 @@ impl Engine {
         );
         ensure!(
             !target.starts_with(&self.root) && !self.root.starts_with(&target),
-            "target overlaps Devspace storage"
+            "target overlaps Benche storage"
         );
         let identity = tree::identity(&target)?;
         for session in registry.sessions.values() {
@@ -1112,6 +1203,30 @@ impl Engine {
         self.close_locked(&mut registry, &name, &instance)
     }
 
+    /// Keep a registered open directory assigned to its workspace while an
+    /// environment setup operation writes reconstructable project files.
+    pub fn with_open_workspace<T>(
+        &self,
+        name: &str,
+        operation: impl FnOnce(&Path) -> Result<T>,
+    ) -> Result<T> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        let session = registry
+            .sessions
+            .get(&instance.id)
+            .context("workspace is not open")?;
+        ensure!(
+            matches!(session.phase, Phase::Open),
+            "workspace has a pending operation"
+        );
+        self.check_session(session)?;
+        let result = operation(&session.target)?;
+        self.check_session(session)?;
+        Ok(result)
+    }
+
     pub fn switch(&self, name: &str, target: &Path) -> Result<InstanceInfo> {
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
@@ -1166,7 +1281,7 @@ impl Engine {
         self.check_session(&session)?;
         ensure!(
             matches!(session.phase, Phase::Open | Phase::Saving),
-            "operation pending; run devspace recover"
+            "operation pending; run benche recover"
         );
         Ok(session)
     }
@@ -1308,14 +1423,26 @@ impl Engine {
         self.check_session(&session)?;
         // The registry is authoritative: an unregistered instance directory is never opened.
         registry.sessions.remove(&instance.id);
+        let mut info = self.info(registry, name, &instance)?;
+        let private_baseline = registry
+            .templates
+            .iter()
+            .find(|template| template.owner.as_deref() == Some(&instance.id))
+            .map(|template| template.id.clone());
         if instance.incognito {
             registry.instances.remove(name);
+            registry
+                .templates
+                .retain(|template| template.owner.as_deref() != Some(&instance.id));
         }
         self.save_registry(registry)?;
-        let mut info = self.info(registry, name, &instance)?;
         if instance.incognito {
             fs::remove_dir_all(self.instance_dir(&instance.id))?;
             sync_dir(&self.root.join("instances"))?;
+            if let Some(id) = private_baseline {
+                remove_template_tree(&self.template_dir(&id))?;
+                sync_dir(&self.root.join("templates"))?;
+            }
             info.state = "disposed".into();
             info.logical_size = 0;
             info.stored_size = 0;
@@ -1415,7 +1542,7 @@ impl Engine {
                             .phase = Phase::Open;
                         self.save_registry(&registry)?;
                         self.cleanup_generations(&instance)?;
-                        "working files preserved; run devspace close again to save them"
+                        "working files preserved; run benche close again to save them"
                     }
                     Phase::Ready { expected, .. } => {
                         if tree::scan(&session.target)? != *expected {
@@ -1427,7 +1554,7 @@ impl Engine {
                                 .phase = Phase::Open;
                             self.save_registry(&registry)?;
                             self.cleanup_generations(&instance)?;
-                            "newer working files preserved; run devspace close again to save them"
+                            "newer working files preserved; run benche close again to save them"
                         } else {
                             self.finish_close(&mut registry, &name, &instance, true)?;
                             if instance.incognito {
@@ -1571,7 +1698,9 @@ impl Engine {
             exclusions: instance.exclusions.clone(),
             inclusions: instance.inclusions.clone(),
             package_manager: template.and_then(|template| template.package_manager.clone()),
-            adopted_baseline: template.is_some_and(|template| template.owner.is_some()),
+            adopted_baseline: template
+                .is_some_and(|template| template.owner.is_some() && template.scaffold.is_none()),
+            scaffold: template.and_then(|template| template.scaffold.clone()),
             template_config_excluded: instance.template_config,
         }
     }
@@ -1633,7 +1762,7 @@ impl Engine {
             .collect()
     }
 
-    /// Inspect the effective file tree, declared infrastructure and recent history.
+    /// Inspect the effective file tree and recent history.
     pub fn inspect_details(&self, name: &str) -> Result<WorkspaceDetails> {
         Ok(self.inspect_many(&[name.to_owned()])?.remove(0))
     }
@@ -1678,47 +1807,6 @@ impl Engine {
         );
         let files =
             inspection::file_details(&applicable_baseline, &effective, &baseline, live.as_ref());
-        let compose_file = [
-            "compose.yaml",
-            "compose.yml",
-            "docker-compose.yaml",
-            "docker-compose.yml",
-        ]
-        .into_iter()
-        .find(|path| effective.contains_key(*path));
-        let compose_content = compose_file.map(|path| {
-            let entry = effective.get(path).context("missing Compose declaration")?;
-            let Entry::File { hash, size, .. } = entry else {
-                bail!("Compose declaration must be a regular file");
-            };
-            let source = if let Some(session) = registry
-                .sessions
-                .get(&instance.id)
-                .filter(|session| matches!(session.phase, Phase::Open))
-            {
-                self.check_session(session)?;
-                session.target.join(path)
-            } else {
-                self.source(&instance, &baseline, path, entry)?
-            };
-            let mut file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(source)?;
-            ensure!(
-                file.metadata()?.is_file(),
-                "Compose declaration must be a regular file"
-            );
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 == *size && blake3::hash(&bytes).to_hex().as_str() == hash,
-                "Compose declaration changed during inspection"
-            );
-            String::from_utf8(bytes).context("Compose declaration is not UTF-8")
-        });
-        let infrastructure =
-            inspection::infrastructure(compose_file.map(str::to_owned), compose_content);
         let history = inspection::history(&self.instance_dir(&instance.id).join("sessions.jsonl"))?;
         let description = registry
             .templates
@@ -1728,7 +1816,6 @@ impl Engine {
         Ok(WorkspaceDetails {
             info,
             files,
-            infrastructure,
             history,
             description,
         })
@@ -1891,10 +1978,14 @@ fn normalize_paths(paths: Vec<String>) -> Result<Vec<String>> {
     Ok(result.into_iter().collect())
 }
 fn read_template_config(directory: &Path, baseline: &Manifest) -> Result<Option<TemplateConfig>> {
-    let Some((filename, entry)) = [TEMPLATE_CONFIG, LEGACY_TEMPLATE_CONFIG]
-        .into_iter()
-        .find_map(|filename| baseline.get(filename).map(|entry| (filename, entry)))
-    else {
+    let Some((filename, entry)) = [
+        TEMPLATE_CONFIG,
+        LEGACY_TEMPLATE_CONFIG,
+        ALTERNATE_TEMPLATE_CONFIG,
+        OLD_TEMPLATE_CONFIG,
+    ]
+    .into_iter()
+    .find_map(|filename| baseline.get(filename).map(|entry| (filename, entry))) else {
         return Ok(None);
     };
     let Entry::File { hash, size, .. } = entry else {
@@ -1941,14 +2032,19 @@ fn filtered(
     let mut selected = Manifest::new();
     for (path, entry) in manifest {
         if omit_config
-            && [TEMPLATE_CONFIG, LEGACY_TEMPLATE_CONFIG]
-                .iter()
-                .any(|name| {
-                    path == *name
-                        || path
-                            .strip_prefix(name)
-                            .is_some_and(|rest| rest.starts_with('/'))
-                })
+            && [
+                TEMPLATE_CONFIG,
+                LEGACY_TEMPLATE_CONFIG,
+                ALTERNATE_TEMPLATE_CONFIG,
+                OLD_TEMPLATE_CONFIG,
+            ]
+            .iter()
+            .any(|name| {
+                path == *name
+                    || path
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
         {
             continue;
         }

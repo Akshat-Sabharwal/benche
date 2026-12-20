@@ -3,7 +3,7 @@ use std::{fs, path::Path, process::Command};
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> String {
-    let result = Command::new(env!("CARGO_BIN_EXE_devspace"))
+    let result = Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -24,7 +24,7 @@ fn run(data: &Path, cwd: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn inspection_exposes_actual_files_services_config_and_history() {
+fn inspection_exposes_actual_files_config_and_history() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     let data = root.join("data");
@@ -33,7 +33,7 @@ fn inspection_exposes_actual_files_services_config_and_history() {
     fs::create_dir_all(source.join("src")).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(
-        source.join("config.devspace.yaml"),
+        source.join("config.benche.yaml"),
         "description: API starter\npackage_manager: pnpm\nexclusions: [node_modules]\n",
     )
     .unwrap();
@@ -91,10 +91,8 @@ networks:
     let summary = run(&data, root, &["inspect", "backend:api"]);
     for fragment in [
         "Files",
-        "Services",
         "Config",
         "History",
-        "postgres:16",
         "pnpm",
         "1 added",
         "1 modified",
@@ -111,20 +109,6 @@ networks:
             && files.contains("- old.txt")
     );
     assert!(!files.contains("Package manager"));
-    let services = run(
-        &data,
-        root,
-        &["inspect", "backend:api", "--view", "services"],
-    );
-    for fragment in [
-        "8080:80",
-        "Depends on",
-        "dbdata:/data",
-        "postgres:16",
-        "appnet",
-    ] {
-        assert!(services.contains(fragment), "{services}");
-    }
     let config = run(&data, root, &["inspect", "backend:api", "--view", "config"]);
     assert!(
         config.contains("Package manager")
@@ -140,13 +124,6 @@ networks:
     let details: Value =
         serde_json::from_str(&run(&data, root, &["inspect", "backend:api", "--json"])).unwrap();
     assert_eq!(details["package_manager"], "pnpm");
-    assert_eq!(
-        details["infrastructure"]["services"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
     assert!(
         details["files"]
             .as_array()
@@ -158,12 +135,6 @@ networks:
     assert_eq!(closed.lines().count(), 1);
     assert!(closed.contains("Saved and closed") && closed.contains("backend:api"));
     assert!(!closed.contains('│'));
-    let saved = run(
-        &data,
-        root,
-        &["inspect", "backend:api", "--view", "services"],
-    );
-    assert!(saved.contains("postgres:16"));
     let history = run(
         &data,
         root,

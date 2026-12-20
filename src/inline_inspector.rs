@@ -3,10 +3,10 @@ use crate::{
     palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS},
 };
 use anyhow::Result;
+use benche::{FileInfo, WorkspaceDetails};
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
-use devspace::{FileInfo, WorkspaceDetails};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -77,7 +77,7 @@ fn overview(details: &WorkspaceDetails) -> Vec<Line<'static>> {
 
 fn config(details: &WorkspaceDetails) -> Vec<Line<'static>> {
     let info = &details.info;
-    vec![
+    let mut lines = vec![
         property(
             "Package manager",
             info.package_manager.as_deref().unwrap_or("-"),
@@ -98,39 +98,16 @@ fn config(details: &WorkspaceDetails) -> Vec<Line<'static>> {
                 info.exclusions.join(", ")
             },
         ),
-    ]
-}
-
-fn services(details: &WorkspaceDetails) -> Vec<Line<'static>> {
-    let infra = &details.infrastructure;
-    let Some(file) = &infra.compose_file else {
-        return vec![Line::styled(" No services declared", muted())];
-    };
-    let mut lines = vec![Line::styled(
-        format!(" {} · declared", output::safe(file)),
-        muted(),
-    )];
-    if let Some(error) = &infra.error {
-        lines.push(Line::styled(output::safe(error), accent(FAILURE, false)));
-        return lines;
-    }
-    for service in &infra.services {
-        let definition = service
-            .image
-            .clone()
-            .or_else(|| service.build.as_ref().map(|path| format!("build {path}")))
-            .unwrap_or_default();
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(" {}  ", output::safe(&service.name)),
-                accent(ACCENT, true),
-            ),
-            Span::raw(output::safe(&definition)),
-            Span::styled(
-                format!("  {}", output::safe(&service.ports.join(", "))),
-                muted(),
-            ),
-        ]));
+    ];
+    if let Some(spec) = &info.scaffold {
+        lines.push(property("Language", spec.language.label()));
+        lines.push(property("Framework", &spec.framework));
+        if !spec.runtime.is_empty() {
+            lines.push(property("Runtime", &spec.runtime));
+        }
+        if !spec.build_tool.is_empty() {
+            lines.push(property("Build tool", &spec.build_tool));
+        }
     }
     lines
 }
@@ -178,10 +155,7 @@ fn summary_grid(frame: &mut Frame, area: Rect, details: &WorkspaceDetails) -> Re
         draw_panel(frame, top[1], "Config", config(details));
         let lower = Layout::horizontal([Constraint::Percentage(53), Constraint::Percentage(47)])
             .split(rows[1]);
-        let right = Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(lower[1]);
-        draw_panel(frame, right[0], "Services", services(details));
-        draw_panel(frame, right[1], "History", history(details));
+        draw_panel(frame, lower[1], "History", history(details));
         lower[0]
     } else if area.height >= 14 {
         let rows = Layout::vertical([
@@ -196,7 +170,6 @@ fn summary_grid(frame: &mut Frame, area: Rect, details: &WorkspaceDetails) -> Re
             .split(rows[1]);
         draw_panel(frame, top[0], "Overview", overview(details));
         draw_panel(frame, top[1], "Config", config(details));
-        draw_panel(frame, middle[0], "Services", services(details));
         draw_panel(frame, middle[1], "History", history(details));
         rows[2]
     } else if area.width >= 58 && area.height >= 6 {
@@ -205,13 +178,6 @@ fn summary_grid(frame: &mut Frame, area: Rect, details: &WorkspaceDetails) -> Re
         let columns = Layout::horizontal([Constraint::Percentage(53), Constraint::Percentage(47)])
             .split(area);
         let info = &details.info;
-        let services = details
-            .infrastructure
-            .services
-            .iter()
-            .map(|service| service.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
         let latest = details
             .history
             .last()
@@ -238,10 +204,6 @@ fn summary_grid(frame: &mut Frame, area: Rect, details: &WorkspaceDetails) -> Re
                     ),
                 ),
                 property("Config", info.package_manager.as_deref().unwrap_or("-")),
-                property(
-                    "Services",
-                    if services.is_empty() { "-" } else { &services },
-                ),
                 property("History", latest),
             ],
         );

@@ -28,12 +28,12 @@ impl Fixture {
         }
     }
     fn command(&self, cwd: &Path) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_devspace"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_benche"));
         command
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_DATA_HOME", &self.data)
-            .env_remove("DEVSPACE_DATA_DIR")
+            .env_remove("BENCHE_DATA_DIR")
             .current_dir(cwd);
         command
     }
@@ -80,7 +80,7 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
     let before: Vec<Value> = serde_json::from_str(&fixture.ok(root, &["ls", "--json"])).unwrap();
     assert_eq!(
         fixture.ok(root, &["config", "storage"]).trim(),
-        "~/share/devspace"
+        "~/share/benche"
     );
     assert!(fixture.ok(root, &["ls"]).contains("~/work"));
     assert!(
@@ -112,11 +112,11 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
     );
     assert_eq!(
         fixture.ok(root, &["config", "storage"]).trim(),
-        "~/share/devspace"
+        "~/share/benche"
     );
 
     fixture.ok(root, &["config", "storage", "~/vault"]);
-    assert!(!fixture.data.join("devspace").exists());
+    assert!(!fixture.data.join("benche").exists());
     assert!(fixture.home.join("vault/registry.json").is_file());
     assert_eq!(fixture.ok(root, &["config", "storage"]).trim(), "~/vault");
     let after: Vec<Value> = serde_json::from_str(&fixture.ok(root, &["ls", "--json"])).unwrap();
@@ -152,7 +152,7 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
     let override_dir = root.join("override");
     let out = fixture
         .command(root)
-        .env("DEVSPACE_DATA_DIR", &override_dir)
+        .env("BENCHE_DATA_DIR", &override_dir)
         .args(["create", "temporary-override"])
         .output()
         .unwrap();
@@ -162,7 +162,7 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
     let explicit_dir = root.join("explicit");
     let out = fixture
         .command(root)
-        .env("DEVSPACE_DATA_DIR", &override_dir)
+        .env("BENCHE_DATA_DIR", &override_dir)
         .arg("--data-dir")
         .arg(&explicit_dir)
         .args(["create", "explicit"])
@@ -179,7 +179,7 @@ fn configuring_empty_store_creates_new_global_location_and_completions_use_it() 
         &fixture.root,
         &["config", "storage", desired.to_str().unwrap()],
     );
-    assert!(!fixture.data.join("devspace").exists());
+    assert!(!fixture.data.join("benche").exists());
     assert_eq!(
         fixture.ok(&fixture.root, &["config", "storage"]).trim(),
         desired.to_str().unwrap()
@@ -187,11 +187,26 @@ fn configuring_empty_store_creates_new_global_location_and_completions_use_it() 
     fixture.ok(&fixture.root, &["create", "group:project"]);
     let completed = fixture
         .command(&fixture.root)
-        .env("DEVSPACE_COMPLETE", "zsh")
+        .env("BENCHE_COMPLETE", "zsh")
         .env("_CLAP_COMPLETE_INDEX", "2")
-        .args(["--", "devspace", "open", "group"])
+        .args(["--", "benche", "open", "group"])
         .output()
         .unwrap();
     assert!(completed.status.success());
     assert!(String::from_utf8_lossy(&completed.stdout).contains("group\\:project"));
+}
+
+#[test]
+fn benche_recognizes_and_relocates_legacy_storage() {
+    let fixture = Fixture::new();
+    fixture.ok(&fixture.root, &["create", "existing"]);
+    std::fs::rename(fixture.data.join("benche"), fixture.data.join("devspace")).unwrap();
+    assert!(fixture.ok(&fixture.root, &["ls"]).contains("existing"));
+    assert_eq!(
+        fixture.ok(&fixture.root, &["config", "storage"]).trim(),
+        "~/share/devspace"
+    );
+    fixture.ok(&fixture.root, &["config", "storage", "~/share/benche"]);
+    assert!(!fixture.data.join("devspace").exists());
+    assert!(fixture.ok(&fixture.root, &["ls"]).contains("existing"));
 }

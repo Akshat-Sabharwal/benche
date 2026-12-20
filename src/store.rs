@@ -10,8 +10,10 @@ use std::{
 };
 
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const TEMPLATE_CONFIG: &str = "config.devspace.yaml";
-pub(crate) const LEGACY_TEMPLATE_CONFIG: &str = "devspace.yaml";
+pub(crate) const TEMPLATE_CONFIG: &str = "config.benche.yaml";
+pub(crate) const LEGACY_TEMPLATE_CONFIG: &str = "config.devspace.yaml";
+pub(crate) const ALTERNATE_TEMPLATE_CONFIG: &str = "benche.yaml";
+pub(crate) const OLD_TEMPLATE_CONFIG: &str = "devspace.yaml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemplateInfo {
@@ -29,6 +31,8 @@ pub struct TemplateInfo {
     pub template_config: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaffold: Option<crate::ScaffoldSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +50,8 @@ pub struct InstanceInfo {
     pub package_manager: Option<String>,
     pub adopted_baseline: bool,
     pub template_config_excluded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaffold: Option<crate::ScaffoldSpec>,
 }
 
 #[derive(Serialize, Deserialize)]

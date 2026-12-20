@@ -6,7 +6,7 @@ use std::{
 use tempfile::TempDir;
 
 fn run(data: &Path, cwd: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_devspace"))
+    Command::new(env!("CARGO_BIN_EXE_benche"))
         .arg("--data-dir")
         .arg(data)
         .args(args)
@@ -53,11 +53,11 @@ inclusions:
   - src/deep/main.rs
   - src/shared
   - package.json
-  - config.devspace.yaml
+  - config.benche.yaml
 exclusions:
   - src/shared/ignore
 "#;
-    fs::write(source.join("config.devspace.yaml"), config).unwrap();
+    fs::write(source.join("config.benche.yaml"), config).unwrap();
     ok(
         &data,
         root,
@@ -66,7 +66,7 @@ exclusions:
     let listed = ok(&data, root, &["template", "ls"]);
     assert!(String::from_utf8_lossy(&listed.stdout).contains("Example starter"));
     assert_eq!(
-        fs::read_to_string(source.join("config.devspace.yaml")).unwrap(),
+        fs::read_to_string(source.join("config.benche.yaml")).unwrap(),
         config
     );
     let imported = fs::read_dir(data.join("templates"))
@@ -75,8 +75,8 @@ exclusions:
         .unwrap()
         .unwrap()
         .path();
-    assert!(imported.join("config.devspace.yaml").is_file());
-    assert!(!imported.join("tree/config.devspace.yaml").exists());
+    assert!(imported.join("config.benche.yaml").is_file());
+    assert!(!imported.join("tree/config.benche.yaml").exists());
     ok(
         &data,
         &work,
@@ -90,18 +90,14 @@ exclusions:
     assert!(work.join("src/shared/keep").exists());
     assert!(!work.join("src/shared/ignore").exists());
     assert!(!work.join("src/deep/extra.rs").exists());
-    assert!(!work.join("config.devspace.yaml").exists());
+    assert!(!work.join("config.benche.yaml").exists());
     fs::write(work.join("src/deep/main.rs"), b"edited").unwrap();
     fs::write(work.join("src/shared/new"), b"saved").unwrap();
     fs::write(work.join("unlisted"), b"discarded").unwrap();
-    fs::write(work.join("config.devspace.yaml"), b"template only").unwrap();
+    fs::write(work.join("config.benche.yaml"), b"template only").unwrap();
     ok(&data, &work, &["close"]);
 
-    fs::write(
-        source.join("config.devspace.yaml"),
-        "package_manager: npm\n",
-    )
-    .unwrap();
+    fs::write(source.join("config.benche.yaml"), "package_manager: npm\n").unwrap();
     ok(
         &data,
         root,
@@ -121,7 +117,7 @@ exclusions:
     assert_eq!(fs::read(work.join("src/deep/main.rs")).unwrap(), b"edited");
     assert_eq!(fs::read(work.join("src/shared/new")).unwrap(), b"saved");
     assert!(!work.join("unlisted").exists());
-    assert!(!work.join("config.devspace.yaml").exists());
+    assert!(!work.join("config.benche.yaml").exists());
     ok(&data, &work, &["close"]);
 }
 
@@ -135,13 +131,13 @@ fn empty_inclusions_preserve_all_nonexcluded_files_and_invalid_config_fails() {
     fs::create_dir_all(source.join("nested")).unwrap();
     fs::create_dir(&work).unwrap();
     fs::write(
-        source.join("nested/config.devspace.yaml"),
+        source.join("nested/config.benche.yaml"),
         b"ordinary project data",
     )
     .unwrap();
     fs::write(source.join("plain"), b"keep").unwrap();
     fs::write(source.join("skip"), b"discard").unwrap();
-    fs::write(source.join("config.devspace.yaml"), "exclusions: [skip]\n").unwrap();
+    fs::write(source.join("config.benche.yaml"), "exclusions: [skip]\n").unwrap();
     ok(
         &data,
         root,
@@ -153,11 +149,11 @@ fn empty_inclusions_preserve_all_nonexcluded_files_and_invalid_config_fails() {
         &["create", "box", "--template", "all", "--open"],
     );
     assert!(work.join("plain").exists());
-    assert!(work.join("nested/config.devspace.yaml").exists());
+    assert!(work.join("nested/config.benche.yaml").exists());
     assert!(!work.join("skip").exists());
-    assert!(!work.join("config.devspace.yaml").exists());
+    assert!(!work.join("config.benche.yaml").exists());
     ok(&data, &work, &["close"]);
-    fs::write(source.join("config.devspace.yaml"), "exclusions: [\n").unwrap();
+    fs::write(source.join("config.benche.yaml"), "exclusions: [\n").unwrap();
     let out = run(
         &data,
         root,
@@ -178,9 +174,9 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let data = root.join("data");
-    let script = Command::new(env!("CARGO_BIN_EXE_devspace"))
-        .env("DEVSPACE_COMPLETE", "zsh")
-        .env("DEVSPACE_DATA_DIR", &data)
+    let script = Command::new(env!("CARGO_BIN_EXE_benche"))
+        .env("BENCHE_COMPLETE", "zsh")
+        .env("BENCHE_DATA_DIR", &data)
         .current_dir(root)
         .output()
         .unwrap();
@@ -189,16 +185,16 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
         "{}",
         String::from_utf8_lossy(&script.stderr)
     );
-    assert!(String::from_utf8_lossy(&script.stdout).contains("#compdef devspace"));
+    assert!(String::from_utf8_lossy(&script.stdout).contains("#compdef benche"));
     assert!(!data.exists());
     assert!(!String::from_utf8_lossy(&ok(&data, root, &["--help"]).stdout).contains("completions"));
     ok(&data, root, &["create", "projects:alpha"]);
-    let out = Command::new(env!("CARGO_BIN_EXE_devspace"))
-        .env("DEVSPACE_COMPLETE", "zsh")
+    let out = Command::new(env!("CARGO_BIN_EXE_benche"))
+        .env("BENCHE_COMPLETE", "zsh")
         .env("_CLAP_COMPLETE_INDEX", "4")
         .args([
             "--",
-            "devspace",
+            "benche",
             "--data-dir",
             data.to_str().unwrap(),
             "open",
