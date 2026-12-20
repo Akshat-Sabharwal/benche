@@ -15,7 +15,7 @@ Run `benche --help` for command options. Benche is Linux-first.
 In an empty directory such as `~/workbench`:
 
 ```sh
-benche scaffold api --language js --open
+benche scaffold api --language js
 # Choose a runtime, JavaScript or TypeScript, and a framework.
 # Work on the project normally.
 
@@ -32,15 +32,15 @@ Closing saves your changes and clears the working directory while keeping the di
 | `benche scaffold <name>` | Generate a new workspace from a configurable built-in language starter. |
 | `benche template add <name> <src-dir>` | Register an existing project as a reusable template. |
 | `benche template create <name>` | Capture the current open workspace as a reusable template. |
-| `benche create <name> --template <template>` | Create a workspace using a saved template or built-in starter. |
+| `benche create <name> --template <template>` | Directly create and open a workspace using a saved template or a built-in starter with default settings. |
 
 A scaffold generates project files and records the selected development tools. A saved template is an immutable copy of a project that can be reused by multiple workspaces. You can turn a scaffolded project into a saved template after customizing it.
 
 ### Scaffold a new project
 
 ```sh
-benche scaffold api --open                        # Choose a language in the form
-benche scaffold worker --language python --open   # Choose Python options
+benche scaffold api                        # Choose a language in the form
+benche scaffold worker --language python   # Choose Python options
 benche scaffold experiment --language go --defaults
 ```
 
@@ -55,12 +55,12 @@ benche scaffold experiment --language go --defaults
 
 Use Tab or ↑/↓ to navigate the form, ←/→ to change options, Enter to submit and Esc to cancel.
 
-Scaffolding creates a closed workspace by default. Pass `--open` to materialize it in the current empty directory, or `--path <directory>` to open it elsewhere. `--defaults` bypasses the form.
+Scaffolding opens the workspace in the current empty directory by default. Use `--path <directory>` to open it elsewhere, `--closed` to save it for later, or `--defaults` to bypass the form.
 
-You can also invoke the same scaffolding flow through `create`:
+Use `create` to generate a starter immediately with its default settings, bypassing the form:
 
 ```sh
-benche create api --template builtin:js --open
+benche create api --template builtin:js
 ```
 
 The form offers installation of missing tools. Node.js starters default to pnpm. Python starters create a project-local virtual environment. Dependency directories and build caches are excluded from saved snapshots. Opening a scaffolded workspace prepares its recorded development environment.
@@ -71,13 +71,13 @@ Use `--install-tools` to install missing tools when running without the form or 
 
 ```sh
 benche template add my-starter ~/projects/starter
-benche create first --template my-starter --open
+benche create first --template my-starter
 
 # Customize the project, then capture another reusable template.
 benche template create customized
 benche close
 
-benche create second --template customized --open
+benche create second --template customized
 ```
 
 Use `benche template ls` to see built-in starters and saved templates. Importing or capturing an existing template name creates a new revision. Select a specific revision with `--template my-starter@1` and remove unused revisions with `benche template rm my-starter@1`.
@@ -107,7 +107,7 @@ inclusions: []
 
 | Command | Action |
 |---|---|
-| `benche create <name>` | Create an empty, closed workspace. |
+| `benche create <name>` | Create and open a workspace in the current directory, adopting existing files if present. |
 | `benche open <name>` | Restore a saved workspace into the current empty directory. Use `--path` for another directory. |
 | `benche close [name...]` | Save and close the current or named workspaces. |
 | `benche switch <name>` | Save the current workspace and open another closed workspace in the same directory. |
@@ -117,7 +117,7 @@ inclusions: []
 | `benche rm <name>` | Remove a closed workspace. |
 | `benche recover` | Resume interrupted open or close operations. |
 
-To adopt an existing project, run `benche create projects:my-app --open` from its root. Its current files become the baseline. To create a disposable workspace, use `benche create scratch --incognito`. Closing it discards its files and removes the workspace.
+To adopt an existing project, run `benche create projects:my-app` from its root. Its current files become the baseline. To create a disposable workspace, use `benche create scratch --incognito`. Closing it discards its files and removes the workspace.
 
 Benche preserves accumulated edits and deletions by saving changes relative to the previous saved version. If an open or close is interrupted, `recover` resumes verified operations or preserves working files for another save. Check pending states with `ls` or `inspect`.
 
@@ -144,7 +144,7 @@ benche rename w1 alpha w2 beta
 benche rm alpha beta w3
 ```
 
-For batch opens, provide one existing empty directory per workspace in name order. Creation flags apply to all named workspaces. Listing, inspection and template import, capture and removal also accept multiple names. Template import takes alternating names and source directories.
+Batch creation saves closed workspaces by default. Supply one `--path <directory>` per workspace to create and open them together. A single `create` opens in the current directory, or use `--closed` to save for later. For batch opens, provide one existing empty directory per workspace in name order. Creation flags apply to all named workspaces. Listing, inspection and template import, capture and removal also accept multiple names. Template import takes alternating names and source directories.
 
 ## Storage and shell completion
 

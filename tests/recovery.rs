@@ -58,7 +58,7 @@ fn recovery_and_git_history() {
     let data = root.join("data");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    run(&data, root, &["create", "project"]);
+    run(&data, root, &["create", "project", "--closed"]);
     run(
         &data,
         root,
@@ -158,7 +158,7 @@ fn interrupted_publication_rejects_corrupt_blob() {
     let data = root.join("data");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    run(&data, &work, &["create", "box", "--open"]);
+    run(&data, &work, &["create", "box"]);
     fs::write(work.join("file"), b"one").unwrap();
     run(&data, &work, &["close"]);
     let info: Value =

@@ -57,7 +57,7 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
     ok(
         &data,
         &work,
-        &["create", "project", "--template", "starter", "--open"],
+        &["create", "project", "--template", "starter"],
     );
     fs::write(work.join("src/main.js"), "first checkpoint").unwrap();
     fs::create_dir(work.join("src/cache")).unwrap();
@@ -96,7 +96,7 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
     ok(
         &data,
         &first,
-        &["create", "first", "--template", "checkpoint@1", "--open"],
+        &["create", "first", "--template", "checkpoint@1"],
     );
     assert_eq!(
         fs::read_to_string(first.join("src/main.js")).unwrap(),
@@ -109,7 +109,7 @@ fn template_create_captures_live_files_and_keeps_independent_revisions() {
     ok(
         &data,
         &latest,
-        &["create", "latest", "--template", "checkpoint", "--open"],
+        &["create", "latest", "--template", "checkpoint"],
     );
     assert_eq!(
         fs::read_to_string(latest.join("src/main.js")).unwrap(),
@@ -175,7 +175,7 @@ fn legacy_config_is_read_but_new_templates_use_canonical_filename() {
     ok(
         &data,
         &work,
-        &["create", "legacy-box", "--template", "legacy", "--open"],
+        &["create", "legacy-box", "--template", "legacy"],
     );
     assert_eq!(
         inspect(&data, root, "legacy-box")["package_manager"],

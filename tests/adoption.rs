@@ -56,7 +56,7 @@ fn adopts_existing_tree_as_private_immutable_baseline() {
     ok(
         &data,
         &a,
-        &["create", "adopted", "--open", "--exclude", "node_modules"],
+        &["create", "adopted", "--exclude", "node_modules"],
     );
     let initial = info(&data, root, "adopted");
     assert_eq!(initial["adopted_baseline"], true);
@@ -121,7 +121,7 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
     fs::create_dir(&existing).unwrap();
     fs::create_dir(&empty).unwrap();
     fs::write(existing.join("keep"), b"safe").unwrap();
-    ok(&data, &existing, &["create", "closed"]);
+    ok(&data, &existing, &["create", "closed", "--closed"]);
     assert_eq!(info(&data, root, "closed")["state"], "closed");
     fail(&data, &existing, &["open", "closed"]);
     assert_eq!(info(&data, root, "closed")["state"], "closed");
@@ -133,25 +133,21 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
     fail(
         &data,
         &existing,
-        &["create", "conflict", "--open", "--template", "reusable"],
+        &["create", "conflict", "--template", "reusable"],
     );
     fail(&data, &existing, &["create", "disposable", "--incognito"]);
     let fifo = existing.join("fifo");
     let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    fail(&data, &existing, &["create", "unsupported", "--open"]);
+    fail(&data, &existing, &["create", "unsupported"]);
     fail(&data, root, &["inspect", "unsupported"]);
     assert_eq!(fs::read(existing.join("keep")).unwrap(), b"safe");
     assert!(fifo.exists());
     fs::remove_file(fifo).unwrap();
-    ok(&data, &existing, &["create", "adopted", "--open"]);
-    fail(&data, &existing, &["create", "duplicate", "--open"]);
+    ok(&data, &existing, &["create", "adopted"]);
+    fail(&data, &existing, &["create", "duplicate"]);
     fs::create_dir(existing.join("child")).unwrap();
-    fail(
-        &data,
-        &existing.join("child"),
-        &["create", "nested", "--open"],
-    );
+    fail(&data, &existing.join("child"), &["create", "nested"]);
     assert_eq!(fs::read(existing.join("keep")).unwrap(), b"safe");
     ok(&data, &existing, &["close"]);
     ok(&data, root, &["rm", "adopted"]);
@@ -159,7 +155,7 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
     ok(
         &data,
         &empty,
-        &["create", "fresh", "--template", "reusable", "--open"],
+        &["create", "fresh", "--template", "reusable"],
     );
     ok(&data, &empty, &["close"]);
 }

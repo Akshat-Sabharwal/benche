@@ -80,7 +80,7 @@ exclusions:
     ok(
         &data,
         &work,
-        &["create", "project", "--template", "starter", "--open"],
+        &["create", "project", "--template", "starter"],
     );
     let info = inspect(&data, root, "project");
     assert_eq!(info["package_manager"], "yarn");
@@ -110,7 +110,11 @@ exclusions:
             "pnpm",
         ],
     );
-    ok(&data, root, &["create", "latest", "--template", "starter"]);
+    ok(
+        &data,
+        root,
+        &["create", "latest", "--template", "starter", "--closed"],
+    );
     assert_eq!(inspect(&data, root, "latest")["package_manager"], "pnpm");
     assert_eq!(inspect(&data, root, "project")["package_manager"], "yarn");
     ok(&data, &work, &["open", "project"]);
@@ -143,11 +147,7 @@ fn empty_inclusions_preserve_all_nonexcluded_files_and_invalid_config_fails() {
         root,
         &["template", "add", "all", source.to_str().unwrap()],
     );
-    ok(
-        &data,
-        &work,
-        &["create", "box", "--template", "all", "--open"],
-    );
+    ok(&data, &work, &["create", "box", "--template", "all"]);
     assert!(work.join("plain").exists());
     assert!(work.join("nested/config.benche.yaml").exists());
     assert!(!work.join("skip").exists());
@@ -188,7 +188,7 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
     assert!(String::from_utf8_lossy(&script.stdout).contains("#compdef benche"));
     assert!(!data.exists());
     assert!(!String::from_utf8_lossy(&ok(&data, root, &["--help"]).stdout).contains("completions"));
-    ok(&data, root, &["create", "projects:alpha"]);
+    ok(&data, root, &["create", "projects:alpha", "--closed"]);
     let out = Command::new(env!("CARGO_BIN_EXE_benche"))
         .env("BENCHE_COMPLETE", "zsh")
         .env("_CLAP_COMPLETE_INDEX", "4")

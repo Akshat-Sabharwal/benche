@@ -120,7 +120,14 @@ fn captures_and_disposes_scaffold_metadata() {
     cli(
         &data,
         &work,
-        &["scaffold", "example", "--language", "go", "--defaults"],
+        &[
+            "scaffold",
+            "example",
+            "--language",
+            "go",
+            "--defaults",
+            "--closed",
+        ],
     );
     assert_eq!(
         engine.inspect("example").unwrap().scaffold,
@@ -189,8 +196,6 @@ fn missing_tool_installation_uses_the_host_package_manager() {
             "api",
             "--template",
             "builtin:go",
-            "--open",
-            "--defaults",
             "--install-tools",
         ])
         .current_dir(&work)

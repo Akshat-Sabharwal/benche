@@ -207,11 +207,11 @@ Built-in starters cover Go, Rust, C++, C, JavaScript/TypeScript, Java and Python
 ## CLI contract
 
 ```text
-benche create <name> [--template <template>] [--open] [--incognito] [--exclude <path>]...
+benche create <name>... [--template <template>] [--path <dir>] [--closed] [--incognito] [--exclude <path>]...
 benche open <name> [--path <empty-dir>]
 benche close [<name>...]
 benche switch <name>
-benche scaffold <name> [--language <language>] [--open] [--defaults] [--install-tools]
+benche scaffold <name> [--language <language>] [--path <dir>] [--closed] [--defaults] [--install-tools]
 benche setup [--install-tools]
 benche ls [<spacename>] [--tree] [--json]
 benche inspect <name> [--view <overview|files|config|history|summary>] [--depth <n>] [--branch <relative-path>] [--hide-excluded] [--json]
@@ -228,7 +228,7 @@ benche tui
 
 Semantics:
 
-- `create` registers a closed instance with an empty delta; `--open` opens it in CWD and adopts an existing non-empty directory as an instance-owned baseline when no template is selected. `--incognito` implies opening it in an empty directory. Default to the empty template for a new blank workspace.
+- `create` opens a single workspace in CWD or its specified `--path`, adopting existing files as the baseline when no template is selected. Multiple names without paths create closed workspaces, and `--closed` explicitly saves a workspace for later. `--incognito` opens disposable workspaces in empty directories. Built-in templates use default starter settings directly. `scaffold` opens the interactive form for selecting starter options, then opens the workspace in CWD or its specified path.
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance.
 - `inspect` exposes an overview, the effective file tree and changes, configuration and recent session history. A compact inline terminal grid provides keyboard and mouse expansion of the file tree. Focused views expose detail without crowding the default CLI output. The file tree supports initial depth and branch selection and can hide known excluded entries. Redirected and JSON output remain non-interactive.

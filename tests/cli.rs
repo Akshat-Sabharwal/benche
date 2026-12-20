@@ -49,7 +49,7 @@ fn close_and_reopen_from_same_integrated_terminal() {
             "-c",
             r#"
             original_directory=$(pwd -P)
-            "$BENCHE_BIN" create editor:project --open
+            "$BENCHE_BIN" create editor:project
             printf 'saved changes\n' > note.txt
             exec 3<note.txt
             "$BENCHE_BIN" close
@@ -104,7 +104,11 @@ fn round_trip_and_revisions() {
             "skip",
         ],
     );
-    ok(&data, root, &["create", "old", "--template", "sample"]);
+    ok(
+        &data,
+        root,
+        &["create", "old", "--template", "sample", "--closed"],
+    );
     fs::write(template.join("base"), b"second").unwrap();
     ok(
         &data,
@@ -118,7 +122,11 @@ fn round_trip_and_revisions() {
             "skip",
         ],
     );
-    ok(&data, root, &["create", "new", "--template", "sample"]);
+    ok(
+        &data,
+        root,
+        &["create", "new", "--template", "sample", "--closed"],
+    );
     ok(&data, root, &["open", "old", "--path", a.to_str().unwrap()]);
     assert_eq!(fs::read(a.join("base")).unwrap(), b"first");
     assert!(!a.join("skip").exists());
@@ -157,7 +165,7 @@ fn safety_and_lifecycle() {
     let b = root.join("b");
     fs::create_dir(&a).unwrap();
     fs::create_dir(&b).unwrap();
-    ok(&data, root, &["create", "box"]);
+    ok(&data, root, &["create", "box", "--closed"]);
     let before = ok(&data, root, &["inspect", "box", "--json"]);
     let before: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
     ok(&data, root, &["rename", "box", "renamed"]);
@@ -216,7 +224,11 @@ fn node_template_preferences_and_storage_reuse() {
     );
     for i in 0..10 {
         let name = format!("node:box-{i}");
-        ok(&data, root, &["create", &name, "--template", "node"]);
+        ok(
+            &data,
+            root,
+            &["create", &name, "--template", "node", "--closed"],
+        );
         ok(
             &data,
             root,
@@ -239,7 +251,11 @@ fn node_template_preferences_and_storage_reuse() {
         root,
         &["template", "add", "node", template.to_str().unwrap()],
     );
-    ok(&data, root, &["create", "npm", "--template", "node"]);
+    ok(
+        &data,
+        root,
+        &["create", "npm", "--template", "node", "--closed"],
+    );
     let npm: serde_json::Value =
         serde_json::from_slice(&ok(&data, root, &["inspect", "npm", "--json"]).stdout).unwrap();
     assert_eq!(npm["package_manager"], "npm@11");
@@ -257,7 +273,11 @@ fn node_template_preferences_and_storage_reuse() {
             "pnpm",
         ],
     );
-    ok(&data, root, &["create", "override", "--template", "node@3"]);
+    ok(
+        &data,
+        root,
+        &["create", "override", "--template", "node@3", "--closed"],
+    );
     let info: serde_json::Value =
         serde_json::from_slice(&ok(&data, root, &["inspect", "override", "--json"]).stdout)
             .unwrap();
@@ -281,11 +301,7 @@ fn read_only_directories_round_trip() {
         &["template", "add", "readonly", template.to_str().unwrap()],
     );
     fs::set_permissions(template.join("readonly"), fs::Permissions::from_mode(0o755)).unwrap();
-    ok(
-        &data,
-        &work,
-        &["create", "box", "--template", "readonly", "--open"],
-    );
+    ok(&data, &work, &["create", "box", "--template", "readonly"]);
     assert_eq!(
         fs::metadata(work.join("readonly"))
             .unwrap()
@@ -318,9 +334,9 @@ fn switch_saves_current_workspace_and_validates_destination() {
     let other = temp.path().join("other");
     fs::create_dir(&work).unwrap();
     fs::create_dir(&other).unwrap();
-    ok(&data, &work, &["create", "first", "--open"]);
+    ok(&data, &work, &["create", "first"]);
     fs::write(work.join("first.txt"), "saved").unwrap();
-    ok(&data, &other, &["create", "second", "--open"]);
+    ok(&data, &other, &["create", "second"]);
     fs::write(other.join("second.txt"), "destination").unwrap();
     fail(&data, &work, &["switch", "missing"]);
     fail(&data, &work, &["switch", "second"]);
@@ -333,4 +349,82 @@ fn switch_saves_current_workspace_and_validates_destination() {
     );
     ok(&data, &work, &["switch", "first"]);
     assert_eq!(fs::read_to_string(work.join("first.txt")).unwrap(), "saved");
+}
+
+#[test]
+fn creation_opens_single_workspaces_and_preserves_closed_batches() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let source = root.join("starter");
+    let a = root.join("a");
+    let b = root.join("b");
+    for directory in [&source, &a, &b] {
+        fs::create_dir(directory).unwrap();
+    }
+    fs::write(source.join("main"), b"baseline").unwrap();
+    ok(
+        &data,
+        root,
+        &["template", "add", "starter", source.to_str().unwrap()],
+    );
+    ok(
+        &data,
+        root,
+        &[
+            "create",
+            "first",
+            "--template",
+            "starter",
+            "--path",
+            a.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(fs::read(a.join("main")).unwrap(), b"baseline");
+    ok(&data, root, &["close", "first"]);
+    ok(
+        &data,
+        root,
+        &["create", "second", "third", "--template", "starter"],
+    );
+    assert_eq!(fs::read_dir(&a).unwrap().count(), 0);
+    let listed: Vec<serde_json::Value> =
+        serde_json::from_slice(&ok(&data, root, &["ls", "--json"]).stdout).unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|workspace| workspace["state"] == "closed")
+    );
+    ok(
+        &data,
+        root,
+        &[
+            "create",
+            "fourth",
+            "fifth",
+            "--template",
+            "starter",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            b.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(fs::read(a.join("main")).unwrap(), b"baseline");
+    assert_eq!(fs::read(b.join("main")).unwrap(), b"baseline");
+    ok(&data, root, &["close", "fourth", "fifth"]);
+    ok(&data, &a, &["create", "sixth", "--closed"]);
+    assert_eq!(fs::read_dir(&a).unwrap().count(), 0);
+    fail(
+        &data,
+        &a,
+        &[
+            "create",
+            "invalid",
+            "--closed",
+            "--path",
+            b.to_str().unwrap(),
+        ],
+    );
+    fail(&data, &a, &["create", "invalid", "--open"]);
 }

@@ -7,7 +7,7 @@ mod toolchain;
 mod workspace_tree;
 
 use anyhow::{Context, Result, ensure};
-use benche::{Engine, InstanceInfo, Language};
+use benche::{Engine, InstanceInfo, Language, ScaffoldSpec};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
 use output::{FileViewOptions, InspectView};
@@ -35,16 +35,18 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create a workspace from a template or adopt an existing project.
+    ///
+    /// A single workspace opens in the current directory by default. Multiple
+    /// names without paths create closed workspaces.
     Create {
         #[arg(value_name = "name", required = true)]
         names: Vec<String>,
+        /// Saved template or built-in language starter with default settings.
         #[arg(long, add = ArgValueCompleter::new(complete_create_templates))]
         template: Option<String>,
-        #[arg(
-            long,
-            help = "Open immediately; without a template, adopt a non-empty current directory as the baseline"
-        )]
-        open: bool,
+        /// Save a closed workspace without materializing it.
+        #[arg(long, conflicts_with_all = ["paths", "incognito"])]
+        closed: bool,
         /// Create a disposable workspace and open it immediately.
         #[arg(long)]
         incognito: bool,
@@ -56,24 +58,26 @@ enum Command {
             help = "Omit matching names or relative paths from saved workspaces (repeatable)"
         )]
         exclusions: Vec<String>,
-        /// Use the built-in starter's default options without the form.
-        #[arg(long)]
-        defaults: bool,
         /// Install missing tools for the selected starter.
         #[arg(long)]
         install_tools: bool,
     },
-    /// Configure a built-in backend project using an interactive form.
+    /// Configure a built-in backend project using an interactive form and open it.
     Scaffold {
         name: String,
+        /// Select a language before entering the form.
         #[arg(long, value_parser = ["go", "rust", "cpp", "c", "js", "java", "python"])]
         language: Option<String>,
-        #[arg(long)]
-        open: bool,
+        /// Save a closed workspace without materializing it.
+        #[arg(long, conflicts_with = "path")]
+        closed: bool,
+        /// Open in this directory instead of the current directory.
         #[arg(long, value_hint = ValueHint::DirPath)]
         path: Option<PathBuf>,
+        /// Create the starter with its default settings and bypass the form.
         #[arg(long)]
         defaults: bool,
+        /// Install missing tools for the selected starter.
         #[arg(long)]
         install_tools: bool,
     },
@@ -327,24 +331,49 @@ fn created(info: &InstanceInfo) {
     );
 }
 
-fn builtin_language(engine: &Engine, template: Option<&str>) -> Result<Option<Option<Language>>> {
+fn builtin_language(engine: &Engine, template: Option<&str>) -> Result<Option<Language>> {
     let Some(template) = template else {
         return Ok(None);
     };
     if template == "builtin" {
-        return Ok(Some(None));
+        return Ok(Some(Language::Js));
     }
     if template.starts_with("builtin:") {
-        return Ok(Some(Some(
+        return Ok(Some(
             Language::from_name(template).context("unknown built-in language")?,
-        )));
+        ));
     }
     if let Some(language) = Language::from_name(template)
         && !engine.templates()?.iter().any(|info| info.name == template)
     {
-        return Ok(Some(Some(language)));
+        return Ok(Some(language));
     }
     Ok(None)
+}
+
+fn create_builtin(
+    engine: &Engine,
+    names: &[String],
+    spec: &ScaffoldSpec,
+    exclusions: Vec<String>,
+    incognito: bool,
+    paths: &[PathBuf],
+    install_tools: bool,
+) -> Result<Vec<InstanceInfo>> {
+    if !paths.is_empty() || install_tools {
+        toolchain::ensure_tools(spec, install_tools)?;
+    }
+    output::progress("Creating workspaces…", || {
+        engine.create_scaffold_many(names, spec, exclusions, incognito, paths)
+    })
+}
+
+fn report_created(engine: &Engine, infos: Vec<InstanceInfo>, install_tools: bool) -> Result<()> {
+    for info in infos {
+        created(&info);
+        prepare_environment(engine, &info, install_tools)?;
+    }
+    Ok(())
 }
 
 fn run() -> Result<()> {
@@ -355,30 +384,7 @@ fn run() -> Result<()> {
         .bin("benche")
         .completer("benche")
         .complete();
-    let mut cli = Cli::parse();
-    if let Command::Scaffold {
-        name,
-        language,
-        open,
-        path,
-        defaults,
-        install_tools,
-    } = cli.command
-    {
-        cli.command = Command::Create {
-            names: vec![name],
-            template: Some(language.map_or_else(
-                || "builtin".into(),
-                |language| format!("builtin:{language}"),
-            )),
-            open: open || path.is_some(),
-            incognito: false,
-            paths: path.into_iter().collect(),
-            exclusions: vec![],
-            defaults,
-            install_tools,
-        };
-    }
+    let cli = Cli::parse();
     if let Command::Config {
         command: ConfigCommand::Storage { path },
     } = &cli.command
@@ -404,55 +410,60 @@ fn run() -> Result<()> {
         Command::Create {
             names,
             template,
-            open,
+            closed,
             incognito,
             paths,
             exclusions,
+            install_tools,
+        } => {
+            // Single creation opens in CWD. Multiple names with no paths
+            // retain the existing batch behavior of creating saved workspaces.
+            let paths = if closed || (names.len() > 1 && paths.is_empty() && !incognito) {
+                Vec::new()
+            } else {
+                opening_paths(&names, paths)?
+            };
+            let infos = if let Some(language) = builtin_language(&engine, template.as_deref())? {
+                create_builtin(
+                    &engine,
+                    &names,
+                    &ScaffoldSpec::new(language),
+                    exclusions,
+                    incognito,
+                    &paths,
+                    install_tools,
+                )?
+            } else {
+                output::progress("Creating workspaces…", || {
+                    engine.create_many(&names, template.as_deref(), exclusions, incognito, &paths)
+                })?
+            };
+            report_created(&engine, infos, install_tools)?;
+        }
+        Command::Scaffold {
+            name,
+            language,
+            closed,
+            path,
             defaults,
             install_tools,
         } => {
-            let paths = if open || incognito {
-                opening_paths(&names, paths)?
+            let names = [name];
+            let paths = if closed {
+                Vec::new()
             } else {
-                ensure!(paths.is_empty(), "--path requires --open or --incognito");
-                paths
+                opening_paths(&names, path.into_iter().collect())?
             };
-            let (infos, install_tools) = if let Some(language) =
-                builtin_language(&engine, template.as_deref())?
-            {
-                let Some((spec, install_tools)) =
-                    scaffold_form::run(&names.join(", "), language, defaults, install_tools)?
-                else {
-                    println!("Cancelled");
-                    return Ok(());
-                };
-                if !paths.is_empty() || install_tools {
-                    toolchain::ensure_tools(&spec, install_tools)?;
-                }
-                (
-                    output::progress("Scaffolding workspaces…", || {
-                        engine.create_scaffold_many(&names, &spec, exclusions, incognito, &paths)
-                    })?,
-                    install_tools,
-                )
-            } else {
-                (
-                    output::progress("Creating workspaces…", || {
-                        engine.create_many(
-                            &names,
-                            template.as_deref(),
-                            exclusions,
-                            incognito,
-                            &paths,
-                        )
-                    })?,
-                    install_tools,
-                )
+            let language = language.as_deref().and_then(Language::from_name);
+            let Some((spec, install_tools)) =
+                scaffold_form::run(&names[0], language, defaults, install_tools)?
+            else {
+                println!("Cancelled");
+                return Ok(());
             };
-            for info in infos {
-                created(&info);
-                prepare_environment(&engine, &info, install_tools)?;
-            }
+            let infos =
+                create_builtin(&engine, &names, &spec, vec![], false, &paths, install_tools)?;
+            report_created(&engine, infos, install_tools)?;
         }
         Command::Open {
             names,
@@ -486,7 +497,6 @@ fn run() -> Result<()> {
             );
             prepare_environment(&engine, &info, install_tools)?;
         }
-        Command::Scaffold { .. } => unreachable!(),
         Command::Close { names } => {
             let infos = output::progress("Saving workspaces…", || {
                 if names.is_empty() {

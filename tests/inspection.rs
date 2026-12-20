@@ -73,7 +73,7 @@ networks:
     let created = run(
         &data,
         &work,
-        &["create", "backend:api", "--template", "api", "--open"],
+        &["create", "backend:api", "--template", "api"],
     );
     assert_eq!(created.lines().count(), 1);
     assert!(!created.contains("pnpm"));
@@ -151,7 +151,7 @@ fn adopted_workspace_lists_hyphen_and_summary_survives_unscannable_live_files() 
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     fs::write(work.join("existing"), "adopt me").unwrap();
-    run(&data, &work, &["create", "adopted", "--open"]);
+    run(&data, &work, &["create", "adopted"]);
     let fifo = work.join("fifo");
     use std::os::unix::ffi::OsStrExt;
     let filename = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -181,7 +181,7 @@ fn file_tree_expands_branches_and_can_hide_excluded_entries() {
     run(
         &data,
         &work,
-        &["create", "tree", "--open", "--exclude", "node_modules"],
+        &["create", "tree", "--exclude", "node_modules"],
     );
 
     let shallow = run(
