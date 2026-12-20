@@ -260,18 +260,18 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
     if tree {
         let hierarchy = WorkspaceTree::new(instances, scope);
         for row in hierarchy.rows(None) {
-            let arrow = if row.node.children.is_empty() {
-                "  "
+            let suffix = if row.node.children.is_empty() {
+                ""
             } else {
-                "▾ "
+                "/"
             };
-            let name = format!("{}{arrow}{}", "  ".repeat(row.depth), row.node.label);
+            let name = format!("{}{}{suffix}", "  ".repeat(row.depth), row.node.label);
             if let Some(info) = row.node.workspace {
                 list.add_row(workspace_row(name, info));
             } else {
                 let group = Cell::new(name);
                 let group = if styled() {
-                    group.add_attribute(Attribute::Bold).fg(ACCENT.table())
+                    group.add_attribute(Attribute::Bold)
                 } else {
                     group
                 };

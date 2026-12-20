@@ -47,16 +47,17 @@ fn scoped_listing_preserves_names_and_distinguishes_real_parents_from_namespaces
     assert!(scoped.contains("n:m:q") && scoped.contains("n:m:q:r"));
     assert!(!scoped.contains("n:mm") && !scoped.contains("other") && !scoped.contains("virtual"));
     let tree = run(&data, root, &["ls", "--tree"]);
-    let parent = tree.lines().find(|line| line.contains("▾ n ")).unwrap();
+    let parent = tree.lines().find(|line| line.contains(" n/ ")).unwrap();
     assert!(parent.contains("Closed"), "{tree}");
     assert!(
         tree.lines()
-            .any(|line| line.contains("▾ virtual") && line.contains("Namespace")),
+            .any(|line| line.contains("virtual/") && line.contains("Namespace")),
         "{tree}"
     );
-    assert_eq!(tree.lines().filter(|line| line.contains("▾ n ")).count(), 1);
+    assert_eq!(tree.lines().filter(|line| line.contains(" n/ ")).count(), 1);
     let scoped_tree = run(&data, root, &["ls", "n:m", "--tree"]);
-    assert!(scoped_tree.contains("▾ q") && scoped_tree.contains("r"));
+    assert!(scoped_tree.contains("q/") && scoped_tree.contains("r"));
+    assert!(!tree.contains('▾') && !tree.contains('▸'));
     assert!(!scoped_tree.contains("virtual") && !scoped_tree.contains("other"));
     assert!(run(&data, root, &["ls", "n:m:q:r"]).contains("No workspaces under"));
 

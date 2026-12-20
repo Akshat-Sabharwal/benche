@@ -42,27 +42,24 @@ fn status(row: &WorkspaceRow<'_, '_>) -> (String, Style) {
     }
 }
 
-fn table_row(row: &WorkspaceRow<'_, '_>, expanded: &HashSet<&str>, selected: bool) -> Row<'static> {
-    let arrow = if row.node.children.is_empty() {
-        "  "
-    } else if expanded.contains(row.node.name.as_str()) {
-        "▾ "
-    } else {
-        "▸ "
-    };
+fn table_row(row: &WorkspaceRow<'_, '_>, selected: bool) -> Row<'static> {
+    let directory = !row.node.children.is_empty();
     let name = Line::from(vec![
         Span::styled(
-            if selected { "› " } else { "  " },
+            if selected { "▸ " } else { "  " },
             accent(ACCENT).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  ".repeat(row.depth)),
-        Span::styled(arrow, accent(ACCENT)),
         Span::styled(
-            row.node.label.clone(),
-            if row.node.children.is_empty() {
-                Style::default()
+            if directory {
+                format!("{}/", row.node.label)
             } else {
+                row.node.label.clone()
+            },
+            if directory {
                 Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
             },
         ),
     ]);
@@ -106,7 +103,9 @@ fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16, spacing: u16) -> [Constrain
     let content_width = usize::from(width.saturating_sub(spacing * 4));
     let name = rows
         .iter()
-        .map(|row| 4 + row.depth * 2 + row.node.label.len())
+        .map(|row| {
+            2 + row.depth * 2 + row.node.label.len() + usize::from(!row.node.children.is_empty())
+        })
         .max()
         .unwrap_or(9)
         .max(10);
@@ -185,7 +184,7 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
                     .enumerate()
                     .skip(scroll)
                     .take(capacity)
-                    .map(|(index, row)| table_row(row, &expanded, index == selected));
+                    .map(|(index, row)| table_row(row, index == selected));
                 let headers = Row::new([" Workspace", "Status", "Template", "Delta", "Location"])
                     .style(accent(PRIMARY).add_modifier(Modifier::BOLD));
                 let spacing = column_spacing(area.width);
