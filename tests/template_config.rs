@@ -217,9 +217,12 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let list = ok(&data, root, &["ls"]);
+    let list = ok(&data, root, &["ls", "projects"]);
     let text = String::from_utf8_lossy(&list.stdout);
     assert!(
-        text.contains("Workspace") && text.contains("Delta") && text.contains("projects:alpha")
+        text.contains("Workspace")
+            && text.contains("Delta")
+            && text.contains("alpha")
+            && !text.contains("projects:alpha")
     );
 }

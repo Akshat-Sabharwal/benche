@@ -213,13 +213,8 @@ fn columns(headers: &[&str]) -> Table {
 }
 
 fn workspace_row(name: String, info: &InstanceInfo) -> Vec<Cell> {
-    let name = Cell::new(name);
     vec![
-        if styled() {
-            name.add_attribute(Attribute::Bold)
-        } else {
-            name
-        },
+        Cell::new(name),
         status_cell(info),
         Cell::new(if info.adopted_baseline {
             "-"
@@ -257,32 +252,26 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
             column.set_padding((1, padding));
         }
     }
-    if tree {
-        let hierarchy = WorkspaceTree::new(instances, scope);
-        for row in hierarchy.rows(None) {
-            let suffix = if row.is_container { "/" } else { "" };
-            let name = format!("{}{}{suffix}", "  ".repeat(row.depth), row.node.label);
-            if let Some(info) = row.workspace() {
-                list.add_row(workspace_row(name, info));
+    let hierarchy = WorkspaceTree::new(instances, scope);
+    for row in hierarchy.rows(tree) {
+        let suffix = if row.is_container { "/" } else { "" };
+        let name = format!("{}{}{suffix}", "  ".repeat(row.depth), row.node.label);
+        if let Some(info) = row.workspace() {
+            list.add_row(workspace_row(name, info));
+        } else {
+            let group = Cell::new(name);
+            let group = if styled() {
+                group.add_attribute(Attribute::Bold)
             } else {
-                let group = Cell::new(name);
-                let group = if styled() {
-                    group.add_attribute(Attribute::Bold)
-                } else {
-                    group
-                };
-                list.add_row([
-                    group,
-                    Cell::new("Namespace"),
-                    Cell::new("-"),
-                    Cell::new("-"),
-                    Cell::new("-"),
-                ]);
-            }
-        }
-    } else {
-        for info in instances {
-            list.add_row(workspace_row(info.name.clone(), info));
+                group
+            };
+            list.add_row([
+                group,
+                Cell::new("Namespace"),
+                Cell::new("-"),
+                Cell::new("-"),
+                Cell::new("-"),
+            ]);
         }
     }
     println!("{list}");

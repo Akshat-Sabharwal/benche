@@ -35,9 +35,33 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
             .collect::<Vec<_>>(),
         ["n:m:q:leaf", "n:m:q:r"]
     );
+    let top = run(&data, root, &["ls"]);
+    assert!(top.contains("n/") && top.contains("other"));
+    assert!(!top.contains("n:m") && !top.contains("virtual") && !top.contains("leaf"));
     let scoped = run(&data, root, &["ls", "n:m"]);
-    assert!(scoped.contains("n:m:q:leaf") && scoped.contains("n:m:q:r"));
-    assert!(!scoped.contains("n:mm") && !scoped.contains("other") && !scoped.contains("virtual"));
+    assert!(
+        scoped
+            .lines()
+            .any(|line| line.contains("q/") && line.contains("Namespace"))
+    );
+    assert!(
+        !scoped.contains("n:m:q")
+            && !scoped.contains("other")
+            && !scoped.contains("virtual")
+            && !scoped.contains("leaf")
+    );
+    let leaves = run(&data, root, &["ls", "n:m:q"]);
+    assert!(
+        leaves
+            .lines()
+            .any(|line| line.contains(" leaf ") && line.contains("Closed"))
+    );
+    assert!(
+        leaves
+            .lines()
+            .any(|line| line.contains(" r ") && line.contains("Closed"))
+    );
+    assert!(!leaves.contains("n:m:q") && !leaves.contains("other"));
     let tree = run(&data, root, &["ls", "--tree"]);
     let parent = tree.lines().find(|line| line.contains(" n/ ")).unwrap();
     assert!(parent.contains("Namespace"), "{tree}");

@@ -1,6 +1,5 @@
 mod inline_inspector;
 mod inline_terminal;
-mod inline_workspace_list;
 mod output;
 mod palette;
 mod workspace_tree;
@@ -63,10 +62,10 @@ enum Command {
     Close,
     /// List workspaces and their current status.
     Ls {
-        /// List only descendants of this semantic space.
+        /// List the contents of this semantic space.
         #[arg(value_name = "spacename", add = ArgValueCompleter::new(complete_spaces))]
         space: Option<String>,
-        /// Start with all namespace branches expanded.
+        /// List all levels of the namespace hierarchy.
         #[arg(long)]
         tree: bool,
         /// Output machine-readable JSON.
@@ -284,16 +283,7 @@ fn run() -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&instances)?);
             } else {
-                let hierarchy = workspace_tree::WorkspaceTree::new(&instances, space.as_deref());
-                if hierarchy.has_nested()
-                    && inline_terminal::available()
-                    && crossterm::terminal::size()
-                        .is_ok_and(|(width, height)| width >= 55 && height >= 6)
-                {
-                    inline_workspace_list::run(&hierarchy, tree)?;
-                } else {
-                    output::workspaces(&instances, tree, space.as_deref());
-                }
+                output::workspaces(&instances, tree, space.as_deref());
             }
         }
         Command::Inspect {

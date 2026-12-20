@@ -81,8 +81,8 @@ networks:
     fs::write(work.join("new.txt"), "added").unwrap();
     fs::remove_file(work.join("old.txt")).unwrap();
 
-    let listing = run(&data, root, &["ls"]);
-    for fragment in ["Workspace", "Status", "Template", "backend:api", "api@1"] {
+    let listing = run(&data, root, &["ls", "backend"]);
+    for fragment in ["Workspace", "Status", "Template", "api", "api@1"] {
         assert!(listing.contains(fragment), "{listing}");
     }
     for fragment in ["┌", "│", "pnpm", "Property"] {
