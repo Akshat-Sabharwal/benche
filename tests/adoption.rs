@@ -53,11 +53,17 @@ fn adopts_existing_tree_as_private_immutable_baseline() {
     symlink(".hidden", a.join("link")).unwrap();
     fs::create_dir(a.join("node_modules")).unwrap();
     fs::write(a.join("node_modules/cache"), b"reconstructable").unwrap();
-    ok(
-        &data,
-        &a,
-        &["create", "adopted", "--exclude", "node_modules"],
-    );
+    benche::Engine::new(Some(data.clone()))
+        .unwrap()
+        .create(
+            "adopted",
+            None,
+            vec!["node_modules".into()],
+            true,
+            false,
+            &a,
+        )
+        .unwrap();
     let initial = info(&data, root, "adopted");
     assert_eq!(initial["adopted_baseline"], true);
     assert_eq!(initial["stored_size"], 0);
@@ -121,7 +127,7 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
     fs::create_dir(&existing).unwrap();
     fs::create_dir(&empty).unwrap();
     fs::write(existing.join("keep"), b"safe").unwrap();
-    ok(&data, &existing, &["create", "closed", "--closed"]);
+    ok(&data, &existing, &["create", "closed"]);
     assert_eq!(info(&data, root, "closed")["state"], "closed");
     fail(&data, &existing, &["open", "closed"]);
     assert_eq!(info(&data, root, "closed")["state"], "closed");
@@ -130,24 +136,38 @@ fn adoption_preserves_existing_files_on_failure_and_rejects_conflicts() {
         root,
         &["template", "add", "reusable", empty.to_str().unwrap()],
     );
-    fail(
+    ok(
         &data,
         &existing,
-        &["create", "conflict", "--template", "reusable"],
+        &["create", "saved-template", "--template", "reusable"],
     );
+    assert_eq!(info(&data, root, "saved-template")["state"], "closed");
+    assert_eq!(info(&data, root, "closed")["logical_size"], 0);
+    assert_eq!(info(&data, root, "closed")["adopted_baseline"], false);
     fail(&data, &existing, &["create", "disposable", "--incognito"]);
     let fifo = existing.join("fifo");
     let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    fail(&data, &existing, &["create", "unsupported"]);
+    let engine = benche::Engine::new(Some(data.clone())).unwrap();
+    assert!(
+        engine
+            .create("unsupported", None, vec![], true, false, &existing)
+            .is_err()
+    );
     fail(&data, root, &["inspect", "unsupported"]);
+    ok(&data, &existing, &["create", "untouched"]);
+    assert_eq!(info(&data, root, "untouched")["state"], "closed");
     assert_eq!(fs::read(existing.join("keep")).unwrap(), b"safe");
     assert!(fifo.exists());
     fs::remove_file(fifo).unwrap();
-    ok(&data, &existing, &["create", "adopted"]);
-    fail(&data, &existing, &["create", "duplicate"]);
+    engine
+        .create("adopted", None, vec![], true, false, &existing)
+        .unwrap();
+    ok(&data, &existing, &["create", "duplicate"]);
+    assert_eq!(info(&data, root, "duplicate")["state"], "closed");
     fs::create_dir(existing.join("child")).unwrap();
-    fail(&data, &existing.join("child"), &["create", "nested"]);
+    ok(&data, &existing.join("child"), &["create", "nested"]);
+    assert_eq!(info(&data, root, "nested")["state"], "closed");
     assert_eq!(fs::read(existing.join("keep")).unwrap(), b"safe");
     ok(&data, &existing, &["close"]);
     ok(&data, root, &["rm", "adopted"]);

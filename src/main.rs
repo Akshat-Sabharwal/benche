@@ -34,19 +34,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create a workspace from a template or adopt an existing project.
+    /// Create a workspace from a template or start with an empty workspace.
     ///
-    /// A single workspace opens in the current directory by default. Multiple
-    /// names without paths create closed workspaces.
+    /// A single workspace opens in an available empty directory. Populated
+    /// directories and multiple names without paths create closed workspaces.
     Create {
         #[arg(value_name = "name", required = true)]
         names: Vec<String>,
         /// Saved template or built-in language starter with default settings.
         #[arg(long, add = ArgValueCompleter::new(complete_create_templates))]
         template: Option<String>,
-        /// Save a closed workspace without materializing it.
-        #[arg(long, conflicts_with_all = ["paths", "incognito"])]
-        closed: bool,
         /// Create a disposable workspace and open it immediately.
         #[arg(long)]
         incognito: bool,
@@ -68,9 +65,6 @@ enum Command {
         /// Select a language before entering the form.
         #[arg(long, value_parser = ["go", "rust", "cpp", "c", "js", "java", "python"])]
         language: Option<String>,
-        /// Save a closed workspace without materializing it.
-        #[arg(long, conflicts_with = "path")]
-        closed: bool,
         /// Open in this directory instead of the current directory.
         #[arg(long, value_hint = ValueHint::DirPath)]
         path: Option<PathBuf>,
@@ -360,8 +354,8 @@ fn create_builtin(
     paths: &[PathBuf],
     install_tools: bool,
 ) -> Result<Vec<InstanceInfo>> {
-    if !paths.is_empty() || install_tools {
-        toolchain::ensure_tools(spec, install_tools)?;
+    if install_tools {
+        toolchain::ensure_tools(spec, true)?;
     }
     output::progress("Creating workspaces…", || {
         engine.create_scaffold_many(names, spec, exclusions, incognito, paths)
@@ -410,7 +404,6 @@ fn run() -> Result<()> {
         Command::Create {
             names,
             template,
-            closed,
             incognito,
             paths,
             exclusions,
@@ -418,7 +411,7 @@ fn run() -> Result<()> {
         } => {
             // Single creation opens in CWD. Multiple names with no paths
             // retain the existing batch behavior of creating saved workspaces.
-            let paths = if closed || (names.len() > 1 && paths.is_empty() && !incognito) {
+            let paths = if names.len() > 1 && paths.is_empty() && !incognito {
                 Vec::new()
             } else {
                 opening_paths(&names, paths)?
@@ -443,17 +436,12 @@ fn run() -> Result<()> {
         Command::Scaffold {
             name,
             language,
-            closed,
             path,
             defaults,
             install_tools,
         } => {
             let names = [name];
-            let paths = if closed {
-                Vec::new()
-            } else {
-                opening_paths(&names, path.into_iter().collect())?
-            };
+            let paths = opening_paths(&names, path.into_iter().collect())?;
             let language = language.as_deref().and_then(Language::from_name);
             let Some((spec, install_tools)) =
                 scaffold_form::run(&names[0], language, defaults, install_tools)?

@@ -119,15 +119,8 @@ fn captures_and_disposes_scaffold_metadata() {
     let spec = ScaffoldSpec::new(Language::Go);
     cli(
         &data,
-        &work,
-        &[
-            "scaffold",
-            "example",
-            "--language",
-            "go",
-            "--defaults",
-            "--closed",
-        ],
+        temp.path(),
+        &["scaffold", "example", "--language", "go", "--defaults"],
     );
     assert_eq!(
         engine.inspect("example").unwrap().scaffold,

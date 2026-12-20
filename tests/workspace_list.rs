@@ -24,7 +24,7 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
     let root = temp.path();
     let data = root.join("data");
     for name in ["n:m:q:leaf", "n:m:q:r", "n:mm", "n:virtual:leaf", "other"] {
-        run(&data, root, &["create", name, "--closed"]);
+        run(&data, root, &["create", name]);
     }
     let scoped: Vec<Value> =
         serde_json::from_str(&run(&data, root, &["ls", "n:m", "--json"])).unwrap();
@@ -124,7 +124,7 @@ fn creation_and_rename_reject_workspace_namespace_conflicts() {
         "group3:sample",
         "sample-other:leaf",
     ] {
-        run(&data, root, &["create", name, "--closed"]);
+        run(&data, root, &["create", name]);
     }
     assert!(fails(&data, root, &["create", "sample:first"]).contains("workspace sample occupies"));
     assert!(fails(&data, root, &["create", "first:sample"]).contains("workspace first occupies"));
@@ -154,8 +154,8 @@ fn existing_conflicts_remain_accessible_as_separate_workspace_and_container_rows
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let data = root.join("data");
-    run(&data, root, &["create", "sample", "--closed"]);
-    run(&data, root, &["create", "old-child", "--closed"]);
+    run(&data, root, &["create", "sample"]);
+    run(&data, root, &["create", "old-child"]);
     let registry_path = data.join("registry.json");
     let mut registry: Value =
         serde_json::from_slice(&std::fs::read(&registry_path).unwrap()).unwrap();

@@ -104,11 +104,7 @@ fn round_trip_and_revisions() {
             "skip",
         ],
     );
-    ok(
-        &data,
-        root,
-        &["create", "old", "--template", "sample", "--closed"],
-    );
+    ok(&data, root, &["create", "old", "--template", "sample"]);
     fs::write(template.join("base"), b"second").unwrap();
     ok(
         &data,
@@ -122,11 +118,7 @@ fn round_trip_and_revisions() {
             "skip",
         ],
     );
-    ok(
-        &data,
-        root,
-        &["create", "new", "--template", "sample", "--closed"],
-    );
+    ok(&data, root, &["create", "new", "--template", "sample"]);
     ok(&data, root, &["open", "old", "--path", a.to_str().unwrap()]);
     assert_eq!(fs::read(a.join("base")).unwrap(), b"first");
     assert!(!a.join("skip").exists());
@@ -165,7 +157,7 @@ fn safety_and_lifecycle() {
     let b = root.join("b");
     fs::create_dir(&a).unwrap();
     fs::create_dir(&b).unwrap();
-    ok(&data, root, &["create", "box", "--closed"]);
+    ok(&data, root, &["create", "box"]);
     let before = ok(&data, root, &["inspect", "box", "--json"]);
     let before: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
     ok(&data, root, &["rename", "box", "renamed"]);
@@ -224,11 +216,7 @@ fn node_template_preferences_and_storage_reuse() {
     );
     for i in 0..10 {
         let name = format!("node:box-{i}");
-        ok(
-            &data,
-            root,
-            &["create", &name, "--template", "node", "--closed"],
-        );
+        ok(&data, root, &["create", &name, "--template", "node"]);
         ok(
             &data,
             root,
@@ -251,11 +239,7 @@ fn node_template_preferences_and_storage_reuse() {
         root,
         &["template", "add", "node", template.to_str().unwrap()],
     );
-    ok(
-        &data,
-        root,
-        &["create", "npm", "--template", "node", "--closed"],
-    );
+    ok(&data, root, &["create", "npm", "--template", "node"]);
     let npm: serde_json::Value =
         serde_json::from_slice(&ok(&data, root, &["inspect", "npm", "--json"]).stdout).unwrap();
     assert_eq!(npm["package_manager"], "npm@11");
@@ -273,11 +257,7 @@ fn node_template_preferences_and_storage_reuse() {
             "pnpm",
         ],
     );
-    ok(
-        &data,
-        root,
-        &["create", "override", "--template", "node@3", "--closed"],
-    );
+    ok(&data, root, &["create", "override", "--template", "node@3"]);
     let info: serde_json::Value =
         serde_json::from_slice(&ok(&data, root, &["inspect", "override", "--json"]).stdout)
             .unwrap();
@@ -413,18 +393,46 @@ fn creation_opens_single_workspaces_and_preserves_closed_batches() {
     assert_eq!(fs::read(a.join("main")).unwrap(), b"baseline");
     assert_eq!(fs::read(b.join("main")).unwrap(), b"baseline");
     ok(&data, root, &["close", "fourth", "fifth"]);
-    ok(&data, &a, &["create", "sixth", "--closed"]);
-    assert_eq!(fs::read_dir(&a).unwrap().count(), 0);
-    fail(
+    fs::write(a.join("unrelated"), b"keep me").unwrap();
+    ok(&data, &a, &["create", "sixth"]);
+    ok(&data, &a, &["create", "seventh", "--template", "starter"]);
+    let details: serde_json::Value =
+        serde_json::from_slice(&ok(&data, root, &["inspect", "sixth", "--json"]).stdout).unwrap();
+    assert_eq!(details["state"], "closed");
+    assert_eq!(details["logical_size"], 0);
+    let details: serde_json::Value =
+        serde_json::from_slice(&ok(&data, root, &["inspect", "seventh", "--json"]).stdout).unwrap();
+    assert_eq!(details["state"], "closed");
+    assert_eq!(fs::read(a.join("unrelated")).unwrap(), b"keep me");
+    assert!(!a.join("main").exists());
+    // The empty second directory is opened even when the first one is occupied.
+    ok(
         &data,
-        &a,
+        root,
         &[
             "create",
-            "invalid",
-            "--closed",
+            "eighth",
+            "ninth",
+            "--template",
+            "starter",
+            "--path",
+            a.to_str().unwrap(),
             "--path",
             b.to_str().unwrap(),
         ],
     );
+    assert_eq!(fs::read(a.join("unrelated")).unwrap(), b"keep me");
+    assert_eq!(fs::read(b.join("main")).unwrap(), b"baseline");
+    ok(&data, &b, &["close"]);
+    ok(&data, &b, &["create", "empty-active"]);
+    ok(&data, &b, &["create", "waiting"]);
+    let details: serde_json::Value =
+        serde_json::from_slice(&ok(&data, root, &["inspect", "waiting", "--json"]).stdout).unwrap();
+    assert_eq!(details["state"], "closed");
+    ok(&data, &b, &["close"]);
+    ok(&data, &b, &["open", "seventh"]);
+    assert_eq!(fs::read(b.join("main")).unwrap(), b"baseline");
+    ok(&data, &b, &["close"]);
+    fail(&data, &a, &["create", "invalid", "--closed"]);
     fail(&data, &a, &["create", "invalid", "--open"]);
 }

@@ -147,7 +147,7 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
     let out = fixture
         .command(root)
         .env("BENCHE_DATA_DIR", &override_dir)
-        .args(["create", "temporary-override", "--closed"])
+        .args(["create", "temporary-override"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -159,7 +159,7 @@ fn global_storage_moves_templates_snapshots_and_open_sessions() {
         .env("BENCHE_DATA_DIR", &override_dir)
         .arg("--data-dir")
         .arg(&explicit_dir)
-        .args(["create", "explicit", "--closed"])
+        .args(["create", "explicit"])
         .output()
         .unwrap();
     assert!(out.status.success() && explicit_dir.join("registry.json").exists());
@@ -178,7 +178,7 @@ fn configuring_empty_store_creates_new_global_location_and_completions_use_it() 
         fixture.ok(&fixture.root, &["config", "storage"]).trim(),
         desired.to_str().unwrap()
     );
-    fixture.ok(&fixture.root, &["create", "group:project", "--closed"]);
+    fixture.ok(&fixture.root, &["create", "group:project"]);
     let completed = fixture
         .command(&fixture.root)
         .env("BENCHE_COMPLETE", "zsh")
@@ -193,7 +193,7 @@ fn configuring_empty_store_creates_new_global_location_and_completions_use_it() 
 #[test]
 fn benche_recognizes_and_relocates_legacy_storage() {
     let fixture = Fixture::new();
-    fixture.ok(&fixture.root, &["create", "existing", "--closed"]);
+    fixture.ok(&fixture.root, &["create", "existing"]);
     std::fs::rename(fixture.data.join("benche"), fixture.data.join("devspace")).unwrap();
     assert!(fixture.ok(&fixture.root, &["ls"]).contains("existing"));
     assert_eq!(

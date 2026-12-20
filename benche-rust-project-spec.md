@@ -120,7 +120,7 @@ Creating a template from an open workspace captures its current saved files as a
 
 Templates become immutable after import. Importing an updated tree under the same template name creates a new revision with a different identity. New instances use the latest revision unless an explicit revision is named; existing boxes retain their original revision. Prevent deletion of a template revision while an instance references it. Do not silently rebase an instance.
 
-Creating and opening a normal instance in a non-empty directory without an explicit template captures an immutable, instance-owned baseline from the existing files. Register the original directory as open after the baseline is durable. The source files remain in place during adoption, and the instance-owned baseline is reclaimed when the instance is removed. Explicit exclusions apply to adopted baselines and future snapshots.
+Previously adopted workspaces retain their immutable instance-owned baselines. These baselines are reclaimed when their instances are removed. Explicit exclusions apply to adopted baselines and future snapshots. New CLI creation in populated directories saves a closed workspace using the selected template or an empty baseline.
 
 ### Delta snapshots
 
@@ -207,11 +207,11 @@ Built-in starters cover Go, Rust, C++, C, JavaScript/TypeScript, Java and Python
 ## CLI contract
 
 ```text
-benche create <name>... [--template <template>] [--path <dir>] [--closed] [--incognito] [--exclude <path>]...
+benche create <name>... [--template <template>] [--path <dir>] [--incognito] [--exclude <path>]...
 benche open <name> [--path <empty-dir>]
 benche close [<name>...]
 benche switch <name>
-benche scaffold <name> [--language <language>] [--path <dir>] [--closed] [--defaults] [--install-tools]
+benche scaffold <name> [--language <language>] [--path <dir>] [--defaults] [--install-tools]
 benche setup [--install-tools]
 benche ls [<spacename>] [--tree] [--json]
 benche inspect <name> [--view <overview|files|config|history|summary>] [--depth <n>] [--branch <relative-path>] [--hide-excluded] [--json]
@@ -228,7 +228,7 @@ benche tui
 
 Semantics:
 
-- `create` opens a single workspace in CWD or its specified `--path`, adopting existing files as the baseline when no template is selected. Multiple names without paths create closed workspaces, and `--closed` explicitly saves a workspace for later. `--incognito` opens disposable workspaces in empty directories. Built-in templates use default starter settings directly. `scaffold` opens the interactive form for selecting starter options, then opens the workspace in CWD or its specified path.
+- `create` opens a single workspace in CWD or its specified `--path` when the directory is empty and available. Populated or assigned directories and multiple names without paths create closed workspaces. The selected template or an empty baseline determines the saved workspace files. `--incognito` requires an empty, available directory. Built-in templates use default starter settings directly. `scaffold` opens the interactive form for selecting starter options, then uses the same placement rule.
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance.
 - `inspect` exposes an overview, the effective file tree and changes, configuration and recent session history. A compact inline terminal grid provides keyboard and mouse expansion of the file tree. Focused views expose detail without crowding the default CLI output. The file tree supports initial depth and branch selection and can hide known excluded entries. Redirected and JSON output remain non-interactive.
@@ -236,7 +236,7 @@ Semantics:
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
 - Human-readable listings use minimal aligned columns. Inspection uses structured sections, and lifecycle actions display progress and concise success messages. Shell completion is registered through the shell integration and supports commands, options and names from the local registry.
 
-Creating an instance from an existing project adopts the working directory. Export can follow the core MVP as a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
+Import an existing project with a reusable template. Export can follow the core MVP as a non-destructive materialization to a separate empty directory. Template import is included in the MVP.
 
 ## Graphical TUI
 

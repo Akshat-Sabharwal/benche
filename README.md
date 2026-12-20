@@ -32,7 +32,7 @@ Closing saves your changes and clears the working directory while keeping the di
 | `benche scaffold <name>` | Generate a new workspace from a configurable built-in language starter. |
 | `benche template add <name> <src-dir>` | Register an existing project as a reusable template. |
 | `benche template create <name>` | Capture the current open workspace as a reusable template. |
-| `benche create <name> --template <template>` | Directly create and open a workspace using a saved template or a built-in starter with default settings. |
+| `benche create <name> --template <template>` | Create a workspace using a saved template or a built-in starter with default settings. |
 
 A scaffold generates project files and records the selected development tools. A saved template is an immutable copy of a project that can be reused by multiple workspaces. You can turn a scaffolded project into a saved template after customizing it.
 
@@ -55,7 +55,7 @@ benche scaffold experiment --language go --defaults
 
 Use Tab or ↑/↓ to navigate the form, ←/→ to change options, Enter to submit and Esc to cancel.
 
-Scaffolding opens the workspace in the current empty directory by default. Use `--path <directory>` to open it elsewhere, `--closed` to save it for later, or `--defaults` to bypass the form.
+Scaffolding opens the workspace in the current directory when it is empty and available. If the directory is populated or already assigned to a workspace, the new workspace is saved as closed. Use `--path <directory>` to choose another location or `--defaults` to bypass the form.
 
 Use `create` to generate a starter immediately with its default settings, bypassing the form:
 
@@ -107,7 +107,7 @@ inclusions: []
 
 | Command | Action |
 |---|---|
-| `benche create <name>` | Create and open a workspace in the current directory, adopting existing files if present. |
+| `benche create <name>` | Create an empty workspace and open it if the current directory is available and empty. |
 | `benche open <name>` | Restore a saved workspace into the current empty directory. Use `--path` for another directory. |
 | `benche close [name...]` | Save and close the current or named workspaces. |
 | `benche switch <name>` | Save the current workspace and open another closed workspace in the same directory. |
@@ -117,7 +117,7 @@ inclusions: []
 | `benche rm <name>` | Remove a closed workspace. |
 | `benche recover` | Resume interrupted open or close operations. |
 
-To adopt an existing project, run `benche create projects:my-app` from its root. Its current files become the baseline. To create a disposable workspace, use `benche create scratch --incognito`. Closing it discards its files and removes the workspace.
+Creating in a populated directory saves a closed workspace from the chosen template (or an empty workspace when no template is specified). Existing files stay in place. To reuse those files, import the project with `benche template add <name> <src-dir>`. To create a disposable workspace in an available empty directory, use `benche create scratch --incognito`. Closing it discards its files and removes the workspace.
 
 Benche preserves accumulated edits and deletions by saving changes relative to the previous saved version. If an open or close is interrupted, `recover` resumes verified operations or preserves working files for another save. Check pending states with `ls` or `inspect`.
 
@@ -144,7 +144,7 @@ benche rename w1 alpha w2 beta
 benche rm alpha beta w3
 ```
 
-Batch creation saves closed workspaces by default. Supply one `--path <directory>` per workspace to create and open them together. A single `create` opens in the current directory, or use `--closed` to save for later. For batch opens, provide one existing empty directory per workspace in name order. Creation flags apply to all named workspaces. Listing, inspection and template import, capture and removal also accept multiple names. Template import takes alternating names and source directories.
+Batch creation without paths saves closed workspaces. Supply one `--path <directory>` per workspace to open those with available empty target directories. Populated targets yield closed workspaces. For batch opens, provide one existing empty directory per workspace in name order. Creation flags apply to all named workspaces. Listing, inspection and template import, capture and removal also accept multiple names. Template import takes alternating names and source directories.
 
 ## Storage and shell completion
 

@@ -22,6 +22,12 @@ enum CreationSource<'a> {
     Scaffold(&'a ScaffoldSpec),
 }
 
+enum CreationTarget {
+    Closed,
+    Open(PathBuf),
+    Adopt(PathBuf),
+}
+
 /// Local workspace operations. All operations share an advisory state lock.
 pub struct Engine {
     root: PathBuf,
@@ -772,12 +778,13 @@ impl Engine {
             vec![]
         };
         Ok(self
-            .create_many(
+            .create_from(
                 &[name.to_owned()],
-                template,
+                CreationSource::Template(template),
                 exclusions,
                 incognito,
                 &targets,
+                true,
             )?
             .remove(0))
     }
@@ -797,6 +804,7 @@ impl Engine {
             exclusions,
             incognito,
             targets,
+            false,
         )
     }
 
@@ -816,6 +824,7 @@ impl Engine {
             exclusions,
             incognito,
             targets,
+            false,
         )
     }
 
@@ -826,6 +835,7 @@ impl Engine {
         exclusions: Vec<String>,
         incognito: bool,
         targets: &[PathBuf],
+        allow_adoption: bool,
     ) -> Result<Vec<InstanceInfo>> {
         ensure!(!names.is_empty(), "provide at least one workspace name");
         ensure!(
@@ -846,28 +856,35 @@ impl Engine {
         if let CreationSource::Template(template) = source {
             Self::resolve_template(&registry, template.unwrap_or("empty"))?;
         }
-        let targets = self.validate_targets(&registry, targets)?;
-        for target in &targets {
-            if fs::read_dir(target)?.next().transpose()?.is_some() {
-                ensure!(
-                    matches!(source, CreationSource::Template(None)),
-                    "adopting a non-empty directory uses its existing files as the baseline; omit --template"
-                );
-                ensure!(
-                    !incognito,
-                    "cannot adopt a non-empty directory into an incognito instance"
-                );
-            }
-        }
+        let targets = if allow_adoption || incognito {
+            self.validate_targets(&registry, targets)?
+                .into_iter()
+                .map(|target| {
+                    if fs::read_dir(&target)?.next().transpose()?.is_some() {
+                        ensure!(!incognito, "incognito creation requires an empty directory");
+                        ensure!(
+                            allow_adoption && matches!(source, CreationSource::Template(None)),
+                            "adopting a non-empty directory uses its existing files as the baseline; omit --template"
+                        );
+                        Ok(CreationTarget::Adopt(target))
+                    } else {
+                        Ok(CreationTarget::Open(target))
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            self.available_creation_targets(&registry, targets)?
+        };
+        let mut targets = targets.into_iter();
         let mut infos = Vec::new();
-        for (index, name) in names.iter().enumerate() {
+        for name in names {
             infos.push(self.create_locked(
                 &mut registry,
                 name,
                 source,
                 exclusions.clone(),
                 incognito,
-                targets.get(index).cloned(),
+                targets.next().unwrap_or(CreationTarget::Closed),
             )?);
         }
         self.save_registry(&registry)?;
@@ -881,13 +898,21 @@ impl Engine {
         source: CreationSource<'_>,
         exclusions: Vec<String>,
         incognito: bool,
-        target: Option<PathBuf>,
+        placement: CreationTarget,
     ) -> Result<InstanceInfo> {
         let instance_id = id();
         let mut adopted_session = None;
-        let adopt = match &target {
-            Some(directory) => fs::read_dir(directory)?.next().transpose()?.is_some(),
-            None => false,
+        let (target, adopt) = match placement {
+            CreationTarget::Closed => (None, false),
+            CreationTarget::Adopt(path) => (Some(path), true),
+            CreationTarget::Open(path) => {
+                if fs::read_dir(&path)?.next().transpose()?.is_some() {
+                    ensure!(!incognito, "incognito creation requires an empty directory");
+                    (None, false)
+                } else {
+                    (Some(path), false)
+                }
+            }
         };
         let template = if adopt {
             let directory = target.as_ref().context("missing adoption directory")?;
@@ -1040,17 +1065,54 @@ impl Engine {
             !target.starts_with(&self.root) && !self.root.starts_with(&target),
             "target overlaps Benche storage"
         );
-        let identity = tree::identity(&target)?;
-        for session in registry.sessions.values() {
-            ensure!(
-                session.identity != identity
-                    && !target.starts_with(&session.target)
-                    && !session.target.starts_with(&target),
-                "target is already assigned to another workspace"
-            );
-        }
+        ensure!(
+            !Self::target_in_use(registry, &target)?,
+            "target is already assigned to another workspace"
+        );
         Ok(target)
     }
+
+    fn target_in_use(registry: &Registry, target: &Path) -> Result<bool> {
+        let identity = tree::identity(target)?;
+        Ok(registry.sessions.values().any(|session| {
+            session.identity == identity
+                || target.starts_with(&session.target)
+                || session.target.starts_with(target)
+        }))
+    }
+
+    /// Resolve placement under the registry lock. Populated or already
+    /// assigned directories are left untouched and yield closed workspaces.
+    fn available_creation_targets(
+        &self,
+        registry: &Registry,
+        targets: &[PathBuf],
+    ) -> Result<Vec<CreationTarget>> {
+        let mut candidates = Vec::new();
+        for target in targets {
+            ensure!(
+                fs::symlink_metadata(target)?.is_dir(),
+                "target must be a real directory"
+            );
+            let target = fs::canonicalize(target)?;
+            let available = fs::read_dir(&target)?.next().transpose()?.is_none()
+                && !Self::target_in_use(registry, &target)?;
+            candidates.push(available.then_some(target));
+        }
+        let open_paths: Vec<_> = candidates.iter().flatten().cloned().collect();
+        let mut validated = self.validate_targets(registry, &open_paths)?.into_iter();
+        Ok(candidates
+            .into_iter()
+            .map(|candidate| {
+                if candidate.is_some() {
+                    CreationTarget::Open(validated.next().expect("validated target"))
+                } else {
+                    CreationTarget::Closed
+                }
+            })
+            .collect())
+    }
+
     fn validate_targets(&self, registry: &Registry, targets: &[PathBuf]) -> Result<Vec<PathBuf>> {
         let mut validated: Vec<PathBuf> = Vec::new();
         for target in targets {

@@ -110,11 +110,7 @@ exclusions:
             "pnpm",
         ],
     );
-    ok(
-        &data,
-        root,
-        &["create", "latest", "--template", "starter", "--closed"],
-    );
+    ok(&data, root, &["create", "latest", "--template", "starter"]);
     assert_eq!(inspect(&data, root, "latest")["package_manager"], "pnpm");
     assert_eq!(inspect(&data, root, "project")["package_manager"], "yarn");
     ok(&data, &work, &["open", "project"]);
@@ -188,7 +184,7 @@ fn completion_scripts_and_dynamic_names_are_available_without_initializing_a_sto
     assert!(String::from_utf8_lossy(&script.stdout).contains("#compdef benche"));
     assert!(!data.exists());
     assert!(!String::from_utf8_lossy(&ok(&data, root, &["--help"]).stdout).contains("completions"));
-    ok(&data, root, &["create", "projects:alpha", "--closed"]);
+    ok(&data, root, &["create", "projects:alpha"]);
     let out = Command::new(env!("CARGO_BIN_EXE_benche"))
         .env("BENCHE_COMPLETE", "zsh")
         .env("_CLAP_COMPLETE_INDEX", "4")

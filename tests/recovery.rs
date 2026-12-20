@@ -58,7 +58,7 @@ fn recovery_and_git_history() {
     let data = root.join("data");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    run(&data, root, &["create", "project", "--closed"]);
+    run(&data, root, &["create", "project"]);
     run(
         &data,
         root,

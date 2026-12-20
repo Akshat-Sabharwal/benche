@@ -151,7 +151,10 @@ fn adopted_workspace_lists_hyphen_and_summary_survives_unscannable_live_files() 
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     fs::write(work.join("existing"), "adopt me").unwrap();
-    run(&data, &work, &["create", "adopted"]);
+    benche::Engine::new(Some(data.clone()))
+        .unwrap()
+        .create("adopted", None, vec![], true, false, &work)
+        .unwrap();
     let fifo = work.join("fifo");
     use std::os::unix::ffi::OsStrExt;
     let filename = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -178,11 +181,17 @@ fn file_tree_expands_branches_and_can_hide_excluded_entries() {
     fs::write(work.join("src/components/deep/main.ts"), "main").unwrap();
     fs::write(work.join("node_modules/pkg/index.js"), "dependency").unwrap();
     fs::write(work.join("README.md"), "readme").unwrap();
-    run(
-        &data,
-        &work,
-        &["create", "tree", "--exclude", "node_modules"],
-    );
+    benche::Engine::new(Some(data.clone()))
+        .unwrap()
+        .create(
+            "tree",
+            None,
+            vec!["node_modules".into()],
+            true,
+            false,
+            &work,
+        )
+        .unwrap();
 
     let shallow = run(
         &data,
