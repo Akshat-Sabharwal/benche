@@ -11,7 +11,16 @@ cargo install --path .
 
 Run `devspace --help` to see the available commands. The executable is also available at `target/release/devspace` after building.
 
-Devspace stores its state in `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace`. Set `DEVSPACE_DATA_DIR` or pass `--data-dir <directory>` to use a separate store.
+Devspace stores its state in `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace` by default. Configure the global location through the CLI.
+
+```sh
+devspace config storage
+devspace config storage ~/devspace-data
+```
+
+Changing the global location moves the existing store, including templates, snapshots, registry and session records. The destination must be empty for a new migration. Devspace verifies the destination before activating it and clearing the previous store. The setting is persisted in `$XDG_CONFIG_HOME/devspace/config.json` or `~/.config/devspace/config.json`. Temporary overrides take precedence in this order: `--data-dir`, `DEVSPACE_DATA_DIR`, the configured global location, then the default.
+
+Human-readable location fields use `~` for paths inside the home directory. Paths outside home, and paths in JSON output, retain their full form.
 
 ## Everyday workflow
 

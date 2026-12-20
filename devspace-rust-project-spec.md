@@ -96,7 +96,7 @@ Use ordinary synchronous filesystem operations; the TUI may execute longer opera
 
 ## Persistent storage
 
-Use a configurable data directory, defaulting on Linux to `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace`.
+Use a configurable data directory, defaulting on Linux to `$XDG_DATA_HOME/devspace` or `~/.local/share/devspace`. Persist the global storage location in the user's Devspace configuration directory. The CLI can relocate the complete store to an empty destination, verify it before publishing the new location, and safely clean up the previous store. Temporary per-command and environment overrides take precedence over the global setting.
 
 ```text
 devspace/
@@ -237,6 +237,7 @@ devspace inspect <name> [--view <overview|files|services|config|history|summary>
 devspace rename <name> <new-name>
 devspace rm <name> [--volumes]
 devspace recover
+devspace config storage [<directory>]
 devspace template add <name> <src-dir> [--exclude <path>]... [--package-manager <name>]
 devspace template create <name>
 devspace template ls

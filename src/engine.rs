@@ -1,4 +1,5 @@
 use crate::{
+    config,
     inspection::{self, WorkspaceDetails},
     store::*,
     tree::{self, Entry, Manifest},
@@ -18,23 +19,206 @@ use std::{
 /// Local workspace operations. All operations share an advisory state lock.
 pub struct Engine {
     root: PathBuf,
+    _global_lock: Option<File>,
 }
 
 impl Engine {
     fn data_directory(data_dir: Option<PathBuf>) -> Result<PathBuf> {
-        data_dir
-            .or_else(|| std::env::var_os("DEVSPACE_DATA_DIR").map(PathBuf::from))
-            .or_else(|| {
-                std::env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .filter(|path| path.is_absolute())
-                    .map(|path| path.join("devspace"))
-            })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(|path| PathBuf::from(path).join(".local/share/devspace"))
-            })
-            .context("set DEVSPACE_DATA_DIR or HOME")
+        if let Some(path) =
+            data_dir.or_else(|| std::env::var_os("DEVSPACE_DATA_DIR").map(PathBuf::from))
+        {
+            return Ok(path);
+        }
+        Self::global_storage()
+    }
+
+    pub fn global_storage() -> Result<PathBuf> {
+        match config::read()?.storage {
+            Some(path) => Ok(path),
+            None => config::default_storage(),
+        }
+    }
+
+    /// Move the configured store and persist its new location. The old store is
+    /// cleared only after a complete, verified destination is durable.
+    pub fn configure_storage(path: &Path) -> Result<PathBuf> {
+        let _global_lock = config::lock(true)?
+            .context("set XDG_CONFIG_HOME or HOME to configure global storage")?;
+        let mut settings = config::read()?;
+        if let Some(cleanup) = &settings.cleanup {
+            if cleanup.path.exists() {
+                ensure!(
+                    tree::identity(&cleanup.path)? == cleanup.identity,
+                    "previous storage directory was replaced; preserve it for manual review"
+                );
+                let previous = Self {
+                    root: cleanup.path.clone(),
+                    _global_lock: None,
+                };
+                let _lock = previous.lock()?;
+                Self::finish_storage_cleanup(cleanup)?;
+            }
+            settings.cleanup = None;
+            config::write(&settings)?;
+        }
+        let source = config::resolve_destination(&match &settings.storage {
+            Some(path) => path.clone(),
+            None => config::default_storage()?,
+        })?;
+        let destination = config::resolve_destination(path)?;
+        let config_dir =
+            fs::canonicalize(config::directory().context("missing config directory")?)?;
+        ensure!(
+            destination.parent().is_some()
+                && std::env::var_os("HOME")
+                    .and_then(|home| fs::canonicalize(home).ok())
+                    .is_none_or(|home| destination != home),
+            "unsafe storage directory"
+        );
+        ensure!(
+            !config_dir.starts_with(&destination),
+            "storage must not contain the global configuration directory"
+        );
+        if source == destination {
+            Self::new(Some(destination.clone()))?;
+            settings.storage = Some(destination.clone());
+            config::write(&settings)?;
+            return Ok(destination);
+        }
+        ensure!(
+            !destination.starts_with(&source) && !source.starts_with(&destination),
+            "storage source and destination must be separate directories"
+        );
+        if !source.join("registry.json").exists() {
+            ensure!(
+                !source.exists() || fs::read_dir(&source)?.next().is_none(),
+                "current storage directory is missing its registry; preserve it for recovery"
+            );
+            ensure!(
+                !destination.exists()
+                    || destination.join("registry.json").is_file()
+                    || fs::read_dir(&destination)?.next().is_none(),
+                "destination must be empty or an existing Devspace store"
+            );
+            Self::new(Some(destination.clone()))?;
+            settings.storage = Some(destination.clone());
+            config::write(&settings)?;
+            return Ok(destination);
+        }
+
+        let current = Self::new(Some(source.clone()))?;
+        let _source_lock = current.lock()?;
+        let registry = current.registry()?;
+        for session in registry.sessions.values() {
+            ensure!(
+                !destination.starts_with(&session.target)
+                    && !session.target.starts_with(&destination),
+                "destination overlaps an open workspace"
+            );
+        }
+        for entry in fs::read_dir(&source)? {
+            let name = entry?.file_name();
+            ensure!(
+                [
+                    "registry.json",
+                    "templates",
+                    "instances",
+                    "recovery",
+                    "lock"
+                ]
+                .iter()
+                .any(|expected| name == *expected),
+                "storage contains an unexpected entry {}; move it out before relocating",
+                name.to_string_lossy()
+            );
+        }
+        ensure!(
+            !config_dir.starts_with(&source),
+            "current storage contains the global configuration directory"
+        );
+        let identity = tree::identity(&source)?;
+        let manifest = tree::scan(&source)?;
+        let parent = destination.parent().context("missing destination parent")?;
+        fs::create_dir_all(parent)?;
+
+        // An identical destination can be reused after an interrupted move
+        // that published the copy but had not yet updated the configuration.
+        let _destination_lock =
+            if destination.exists() && fs::read_dir(&destination)?.next().is_some() {
+                ensure!(
+                    destination.join("registry.json").is_file(),
+                    "destination storage directory must be empty"
+                );
+                let existing = Self {
+                    root: destination.clone(),
+                    _global_lock: None,
+                };
+                let lock = existing.lock()?;
+                ensure!(
+                    tree::scan(&destination)? == manifest,
+                    "destination contains a different store; choose an empty directory"
+                );
+                private_dir(&destination)?;
+                Some(lock)
+            } else {
+                let stage = tempfile::Builder::new()
+                    .prefix(".devspace-move-")
+                    .tempdir_in(parent)?;
+                tree::materialize(stage.path(), &manifest, |relative, _| {
+                    Ok(source.join(relative))
+                })?;
+                ensure!(
+                    tree::identity(&source)? == identity && tree::scan(&source)? == manifest,
+                    "storage changed during migration"
+                );
+                fs::rename(stage.path(), &destination)?;
+                sync_dir(parent)?;
+                let copied = Self {
+                    root: destination.clone(),
+                    _global_lock: None,
+                };
+                Some(copied.lock()?)
+            };
+        ensure!(
+            tree::identity(&source)? == identity && tree::scan(&source)? == manifest,
+            "storage changed during migration"
+        );
+        settings.storage = Some(destination.clone());
+        settings.cleanup = Some(config::Cleanup {
+            path: source,
+            identity,
+            expected: manifest,
+        });
+        config::write(&settings)?;
+        Self::finish_storage_cleanup(
+            settings
+                .cleanup
+                .as_ref()
+                .context("missing storage cleanup record")?,
+        )?;
+        settings.cleanup = None;
+        config::write(&settings)?;
+        Ok(destination)
+    }
+
+    fn finish_storage_cleanup(cleanup: &config::Cleanup) -> Result<()> {
+        ensure!(
+            tree::identity(&cleanup.path)? == cleanup.identity,
+            "previous storage directory was replaced; preserve it for manual review"
+        );
+        tree::remove_verified(&cleanup.path, &cleanup.expected, true)
+            .context("new storage is active; previous storage cleanup is pending")?;
+        ensure!(
+            tree::identity(&cleanup.path)? == cleanup.identity,
+            "previous storage directory was replaced"
+        );
+        fs::remove_dir(&cleanup.path)?;
+        sync_dir(
+            cleanup
+                .path
+                .parent()
+                .context("missing previous storage parent")?,
+        )
     }
 
     /// Read names from the committed registry for shell completion, without
@@ -42,6 +226,7 @@ impl Engine {
     pub fn completion_names(data_dir: Option<PathBuf>) -> Result<(Vec<String>, Vec<String>)> {
         let engine = Self {
             root: Self::data_directory(data_dir)?,
+            _global_lock: None,
         };
         let registry = if engine.registry_path().exists() {
             engine.registry()?
@@ -64,6 +249,11 @@ impl Engine {
     }
 
     pub fn new(data_dir: Option<PathBuf>) -> Result<Self> {
+        let global_lock = if data_dir.is_none() && std::env::var_os("DEVSPACE_DATA_DIR").is_none() {
+            config::lock(false)?
+        } else {
+            None
+        };
         let root = Self::data_directory(data_dir)?;
         ensure!(
             !root.as_os_str().is_empty(),
@@ -81,6 +271,7 @@ impl Engine {
         private_dir(&root)?;
         let engine = Self {
             root: fs::canonicalize(root)?,
+            _global_lock: global_lock,
         };
         let _lock = engine.lock()?;
         for dir in ["templates", "instances", "recovery"] {

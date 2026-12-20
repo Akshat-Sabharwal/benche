@@ -13,6 +13,7 @@ use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -129,6 +130,28 @@ pub(crate) fn safe(text: &str) -> String {
     output
 }
 
+/// Use the shell's home shorthand only when the path is inside that home.
+pub(crate) fn location(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    if let Some(home) = home {
+        let relative = path.strip_prefix(&home).ok().or_else(|| {
+            std::fs::canonicalize(&home)
+                .ok()
+                .and_then(|home| path.strip_prefix(home).ok())
+        });
+        if let Some(relative) = relative {
+            return if relative.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", relative.display())
+            };
+        }
+    }
+    path.display().to_string()
+}
+
 pub fn success(action: &str, subject: &str, detail: Option<&str>) {
     print!(
         "{} {}",
@@ -225,7 +248,7 @@ fn workspace_row(name: String, info: &InstanceInfo) -> Vec<Cell> {
         Cell::new(
             info.path
                 .as_ref()
-                .map_or("-".into(), |path| safe(&path.display().to_string())),
+                .map_or("-".into(), |path| safe(&location(path))),
         ),
     ]
 }
@@ -318,7 +341,7 @@ fn overview(details: &WorkspaceDetails, full: bool) {
     };
     property("Template", &baseline);
     if let Some(path) = &info.path {
-        property("Location", &path.display().to_string());
+        property("Location", &location(path));
     }
     property(
         "Storage",
@@ -695,7 +718,14 @@ fn history(details: &WorkspaceDetails, full: bool) {
             });
         print!("  {}  {}", dim(&time), bold(&safe(&event.event)));
         if full && !event.detail.is_empty() {
-            print!("  {}", safe(&event.detail));
+            let detail = if matches!(event.event.as_str(), "open" | "close" | "adopt")
+                && Path::new(&event.detail).is_absolute()
+            {
+                location(Path::new(&event.detail))
+            } else {
+                event.detail.clone()
+            };
+            print!("  {}", safe(&detail));
         }
         println!();
     }

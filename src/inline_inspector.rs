@@ -67,7 +67,7 @@ fn overview(details: &WorkspaceDetails) -> Vec<Line<'static>> {
         ),
     ];
     if let Some(path) = &info.path {
-        lines.push(property("Location", &path.display().to_string()));
+        lines.push(property("Location", &output::location(path)));
     }
     if let Some(description) = &details.description {
         lines.push(property("Description", description));

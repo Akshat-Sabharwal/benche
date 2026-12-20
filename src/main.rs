@@ -110,6 +110,20 @@ enum Command {
         #[command(subcommand)]
         command: TemplateCommand,
     },
+    /// Configure global Devspace settings.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Show the global storage location or move the store to a new location.
+    Storage {
+        #[arg(value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -221,6 +235,26 @@ fn run() -> Result<()> {
         .completer("devspace")
         .complete();
     let cli = Cli::parse();
+    if let Command::Config {
+        command: ConfigCommand::Storage { path },
+    } = &cli.command
+    {
+        anyhow::ensure!(
+            cli.data_dir.is_none(),
+            "config storage manages the global store; omit --data-dir"
+        );
+        if let Some(path) = path {
+            let destination =
+                output::progress("Moving storage…", || Engine::configure_storage(path))?;
+            output::success("Storage configured", &output::location(&destination), None);
+        } else {
+            println!(
+                "{}",
+                output::safe(&output::location(&Engine::global_storage()?))
+            );
+        }
+        return Ok(());
+    }
     let engine = Engine::new(cli.data_dir)?;
     match cli.command {
         Command::Create {
@@ -243,7 +277,7 @@ fn run() -> Result<()> {
             })?;
             let detail = info.path.as_ref().map_or_else(
                 || "closed".into(),
-                |path| format!("open · {}", path.display()),
+                |path| format!("open · {}", output::location(path)),
             );
             output::success(
                 if info.incognito {
@@ -262,7 +296,7 @@ fn run() -> Result<()> {
             };
             let info =
                 output::progress(format!("Opening {name}…"), || engine.open(&name, &target))?;
-            let location = info.path.as_ref().map(|path| path.display().to_string());
+            let location = info.path.as_ref().map(|path| output::location(path));
             output::success("Opened", &info.name, location.as_deref());
         }
         Command::Close => {
@@ -375,6 +409,7 @@ fn run() -> Result<()> {
                 output::success("Removed template", &name, None);
             }
         },
+        Command::Config { .. } => unreachable!(),
     }
     Ok(())
 }
