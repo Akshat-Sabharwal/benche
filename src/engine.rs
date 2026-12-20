@@ -497,10 +497,7 @@ impl Engine {
         validate_name(name)?;
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        ensure!(
-            !registry.instances.contains_key(name),
-            "instance {name} already exists"
-        );
+        validate_workspace_name(&registry, name, None)?;
         let target = if open || incognito {
             Some(self.validate_target(&registry, target)?)
         } else {
@@ -1174,12 +1171,7 @@ impl Engine {
         registry
             .instances
             .iter()
-            .filter(|(name, _)| {
-                scope.is_none_or(|scope| {
-                    name.strip_prefix(scope)
-                        .is_some_and(|rest| rest.starts_with(':'))
-                })
-            })
+            .filter(|(name, _)| scope.is_none_or(|scope| is_descendant(name, scope)))
             .map(|(name, id)| {
                 let instance = self.instance(id)?;
                 if live_sizes {
@@ -1291,11 +1283,8 @@ impl Engine {
         validate_name(new_name)?;
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        ensure!(
-            !registry.instances.contains_key(new_name),
-            "instance {new_name} already exists"
-        );
         let instance = self.resolve_instance(&registry, name)?;
+        validate_workspace_name(&registry, new_name, Some(name))?;
         registry.instances.remove(name);
         registry
             .instances
@@ -1365,6 +1354,33 @@ fn validate_name(name: &str) -> Result<()> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))),
         "invalid semantic name: {name}"
     );
+    Ok(())
+}
+
+fn is_descendant(name: &str, namespace: &str) -> bool {
+    name.strip_prefix(namespace)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
+fn validate_workspace_name(registry: &Registry, name: &str, replacing: Option<&str>) -> Result<()> {
+    ensure!(
+        !registry.instances.contains_key(name),
+        "instance {name} already exists"
+    );
+    for existing in registry
+        .instances
+        .keys()
+        .filter(|existing| Some(existing.as_str()) != replacing)
+    {
+        ensure!(
+            !is_descendant(name, existing),
+            "workspace {existing} occupies that namespace; choose a container that is not a workspace"
+        );
+        ensure!(
+            !is_descendant(existing, name),
+            "namespace {name} already contains workspace {existing}; choose a leaf workspace name"
+        );
+    }
     Ok(())
 }
 fn normalize_paths(paths: Vec<String>) -> Result<Vec<String>> {

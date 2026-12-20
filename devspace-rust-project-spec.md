@@ -72,7 +72,7 @@ backend:architecture:di
 backend:persistence:transactions
 ```
 
-The CLI and TUI can present the same flat registry as a tree, with expandable namespace groups, or as a flat searchable list. A namespace has no physical storage directory of its own. A project may also share a prefix with other names; the interface distinguishes the project from its namespace group.
+The CLI and TUI can present the same flat registry as a tree, with expandable namespace groups, or as a flat searchable list. A namespace has no physical storage directory of its own. Workspaces are leaves in this hierarchy. Reject a name that is an ancestor or descendant of an existing workspace. Namespace containers are derived from registry names and have no stored instance identity.
 
 Every instance receives a stable random ID independent of its display name. Names must be unique, composed of non-empty segments (letters, digits, underscores and hyphens). Reject ambiguous separators, path traversal and invalid names. Renaming an instance changes its registry entry, not its stored files, Docker identity or template reference.
 
@@ -250,7 +250,7 @@ Semantics:
 - `open` defaults to CWD. `close` must be invoked from the registered workspace root (the directory itself remains intact); from a descendant, instruct the user to return to the root first.
 - Removing an open instance is refused. The CLI `rm` command immediately removes a closed instance. Warn about retained Docker volumes and use `--volumes` or the equivalent confirmed TUI action to remove owned volume data.
 - `inspect` exposes an overview, the effective file tree and changes, declared infrastructure, configuration and recent session history. A compact inline terminal grid provides keyboard and mouse expansion of the file tree. Focused views expose detail without crowding the default CLI output. The file tree supports initial depth and branch selection and can hide known excluded entries. Redirected and JSON output remain non-interactive.
-- `ls` retains its status columns while presenting nested semantic spaces as collapsible inline rows. A namespace can have its own workspace and children. An optional space name scopes the listing to descendants of that prefix, and `--tree` expands all branches initially or renders a static hierarchy in redirected output.
+- `ls` retains its status columns while presenting nested semantic spaces as collapsible inline rows. Namespace containers are inferred from colon-separated names; only leaves represent workspaces. An optional space name scopes the listing to descendants of that prefix, and `--tree` expands all branches initially or renders a static hierarchy in redirected output.
 - Errors go to stderr and return nonzero exit codes. Machine-readable output must be usable without terminal formatting on applicable commands.
 - Human-readable listings use minimal aligned columns. Inspection uses structured sections, and lifecycle actions display progress and concise success messages. Shell completion is registered through the shell integration and supports commands, options and names from the local registry.
 

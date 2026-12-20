@@ -260,13 +260,9 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
     if tree {
         let hierarchy = WorkspaceTree::new(instances, scope);
         for row in hierarchy.rows(None) {
-            let suffix = if row.node.children.is_empty() {
-                ""
-            } else {
-                "/"
-            };
+            let suffix = if row.is_container { "/" } else { "" };
             let name = format!("{}{}{suffix}", "  ".repeat(row.depth), row.node.label);
-            if let Some(info) = row.node.workspace {
+            if let Some(info) = row.workspace() {
                 list.add_row(workspace_row(name, info));
             } else {
                 let group = Cell::new(name);

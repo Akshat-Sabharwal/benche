@@ -27,7 +27,7 @@ fn muted() -> Style {
 }
 
 fn status(row: &WorkspaceRow<'_, '_>) -> (String, Style) {
-    if let Some(info) = row.node.workspace {
+    if let Some(info) = row.workspace() {
         let (label, color) = output::status_name(&info.state);
         (
             if info.incognito {
@@ -43,7 +43,7 @@ fn status(row: &WorkspaceRow<'_, '_>) -> (String, Style) {
 }
 
 fn table_row(row: &WorkspaceRow<'_, '_>, selected: bool) -> Row<'static> {
-    let directory = !row.node.children.is_empty();
+    let directory = row.is_container;
     let name = Line::from(vec![
         Span::styled(
             if selected { "▸ " } else { "  " },
@@ -64,7 +64,7 @@ fn table_row(row: &WorkspaceRow<'_, '_>, selected: bool) -> Row<'static> {
         ),
     ]);
     let (status, status_style) = status(row);
-    let (template, delta, location) = row.node.workspace.map_or_else(
+    let (template, delta, location) = row.workspace().map_or_else(
         || ("-".into(), "-".into(), "-".into()),
         |info| {
             (
@@ -103,9 +103,7 @@ fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16, spacing: u16) -> [Constrain
     let content_width = usize::from(width.saturating_sub(spacing * 4));
     let name = rows
         .iter()
-        .map(|row| {
-            2 + row.depth * 2 + row.node.label.len() + usize::from(!row.node.children.is_empty())
-        })
+        .map(|row| 2 + row.depth * 2 + row.node.label.len() + usize::from(row.is_container))
         .max()
         .unwrap_or(9)
         .max(10);
@@ -117,14 +115,14 @@ fn widths(rows: &[WorkspaceRow<'_, '_>], width: u16, spacing: u16) -> [Constrain
         .max(6);
     let template = rows
         .iter()
-        .filter_map(|row| row.node.workspace)
+        .filter_map(|row| row.workspace())
         .map(|info| info.template.len())
         .max()
         .unwrap_or(8)
         .max(8);
     let delta = rows
         .iter()
-        .filter_map(|row| row.node.workspace)
+        .filter_map(|row| row.workspace())
         .map(|info| output::size(info.stored_size).len())
         .max()
         .unwrap_or(5)
@@ -147,7 +145,7 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
     let mut expanded: HashSet<&str> = if expand_all {
         all_rows
             .iter()
-            .filter(|row| !row.node.children.is_empty())
+            .filter(|row| row.is_container)
             .map(|row| row.node.name.as_str())
             .collect()
     } else {
@@ -210,7 +208,7 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
                     layout[1],
                 );
             })?;
-            let node = visible.get(selected).map(|row| row.node);
+            let selected_row = visible.get(selected);
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => break,
@@ -227,27 +225,28 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
                             .min(visible.len().saturating_sub(1))
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
-                        if let Some(node) = node
-                            && !node.children.is_empty()
-                            && !expanded.remove(node.name.as_str())
+                        if let Some(row) = selected_row
+                            && row.is_container
+                            && !expanded.remove(row.node.name.as_str())
                         {
-                            expanded.insert(node.name.as_str());
+                            expanded.insert(row.node.name.as_str());
                         }
                     }
                     KeyCode::Right => {
-                        if let Some(node) = node
-                            && !node.children.is_empty()
-                            && !expanded.insert(node.name.as_str())
+                        if let Some(row) = selected_row
+                            && row.is_container
+                            && !expanded.insert(row.node.name.as_str())
                         {
                             selected = (selected + 1).min(visible.len().saturating_sub(1));
                         }
                     }
                     KeyCode::Left => {
-                        if let Some(node) = node
-                            && !expanded.remove(node.name.as_str())
-                            && let Some((parent, _)) = node.name.rsplit_once(':')
-                            && let Some(index) =
-                                visible.iter().position(|row| row.node.name == parent)
+                        if let Some(row) = selected_row
+                            && !(row.is_container && expanded.remove(row.node.name.as_str()))
+                            && let Some((parent, _)) = row.node.name.rsplit_once(':')
+                            && let Some(index) = visible
+                                .iter()
+                                .position(|row| row.is_container && row.node.name == parent)
                         {
                             selected = index;
                         }
@@ -269,9 +268,7 @@ pub(crate) fn run(tree: &WorkspaceTree<'_>, expand_all: bool) -> Result<()> {
                             let index = scroll + usize::from(mouse.row - hit.y);
                             if let Some(row) = visible.get(index) {
                                 selected = index;
-                                if !row.node.children.is_empty()
-                                    && !expanded.remove(row.node.name.as_str())
-                                {
+                                if row.is_container && !expanded.remove(row.node.name.as_str()) {
                                     expanded.insert(row.node.name.as_str());
                                 }
                             }

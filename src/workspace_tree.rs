@@ -15,6 +15,17 @@ pub(crate) struct WorkspaceTree<'a> {
 pub(crate) struct WorkspaceRow<'a, 'b> {
     pub node: &'a Namespace<'b>,
     pub depth: usize,
+    pub is_container: bool,
+}
+
+impl<'a, 'b> WorkspaceRow<'a, 'b> {
+    pub fn workspace(&self) -> Option<&'b InstanceInfo> {
+        if self.is_container {
+            None
+        } else {
+            self.node.workspace
+        }
+    }
 }
 
 impl<'a> WorkspaceTree<'a> {
@@ -71,9 +82,25 @@ impl<'a> WorkspaceTree<'a> {
             rows: &mut Vec<WorkspaceRow<'a, 'b>>,
         ) {
             for node in nodes.values() {
-                rows.push(WorkspaceRow { node, depth });
-                if expanded.is_none_or(|expanded| expanded.contains(node.name.as_str())) {
-                    visit(&node.children, depth + 1, expanded, rows);
+                // Older registries may contain a leaf and namespace of the same
+                // name. Keep the actual workspace and inferred group separate
+                // until the user resolves the conflict by renaming a workspace.
+                if node.workspace.is_some() {
+                    rows.push(WorkspaceRow {
+                        node,
+                        depth,
+                        is_container: false,
+                    });
+                }
+                if !node.children.is_empty() {
+                    rows.push(WorkspaceRow {
+                        node,
+                        depth,
+                        is_container: true,
+                    });
+                    if expanded.is_none_or(|expanded| expanded.contains(node.name.as_str())) {
+                        visit(&node.children, depth + 1, expanded, rows);
+                    }
                 }
             }
         }
