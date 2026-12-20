@@ -182,6 +182,8 @@ devspace template create starter starter-copy
 devspace template rm rust@1 node@1
 ```
 
+Switch directly from an open workspace root to a saved, closed workspace with `devspace switch <name>`. The current workspace is saved and closed (or discarded if incognito), and the destination opens in the same directory.
+
 ## Shell completion
 
 Shell completion supports command names, flags, inspection views, workspaces and template revisions. Use Tab after the command or partial argument.

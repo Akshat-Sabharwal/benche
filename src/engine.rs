@@ -1112,6 +1112,34 @@ impl Engine {
         self.close_locked(&mut registry, &name, &instance)
     }
 
+    pub fn switch(&self, name: &str, target: &Path) -> Result<InstanceInfo> {
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let target = fs::canonicalize(target)?;
+        let destination = self.resolve_instance(&registry, name)?;
+        ensure!(
+            !registry.sessions.contains_key(&destination.id),
+            "instance {name} already has an active session"
+        );
+        let id = registry
+            .sessions
+            .iter()
+            .find(|(_, session)| session.target == target)
+            .map(|(id, _)| id.clone())
+            .context("current directory is not a registered workspace root")?;
+        let current_name = registry
+            .instances
+            .iter()
+            .find(|(_, value)| **value == id)
+            .map(|(name, _)| name.clone())
+            .context("missing instance name")?;
+        let current = self.instance(&id)?;
+        self.closable_session(&registry, &current)?;
+        self.close_locked(&mut registry, &current_name, &current)?;
+        self.open_locked(&mut registry, &destination, target)?;
+        self.info(&registry, name, &destination)
+    }
+
     pub fn close_many(&self, names: &[String]) -> Result<Vec<InstanceInfo>> {
         ensure_unique(names)?;
         let _lock = self.lock()?;

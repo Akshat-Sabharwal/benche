@@ -69,6 +69,11 @@ enum Command {
         #[arg(value_name = "name", add = ArgValueCompleter::new(complete_instances))]
         names: Vec<String>,
     },
+    /// Save the current workspace and open another in its directory.
+    Switch {
+        #[arg(value_name = "name", add = ArgValueCompleter::new(complete_instances))]
+        name: String,
+    },
     /// List workspaces and their current status.
     Ls {
         /// List the contents of this semantic space.
@@ -342,6 +347,13 @@ fn run() -> Result<()> {
                     );
                 }
             }
+        }
+        Command::Switch { name } => {
+            let info = output::progress("Switching workspace…", || {
+                engine.switch(&name, &std::env::current_dir()?)
+            })?;
+            let location = info.path.as_ref().map(|path| output::location(path));
+            output::success("Opened", &info.name, location.as_deref());
         }
         Command::Ls { spaces, tree, json } => {
             let instances = engine.list_under_many(&spaces, json)?;

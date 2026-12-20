@@ -309,3 +309,28 @@ fn read_only_directories_round_trip() {
     ok(&data, root, &["rm", "box"]);
     ok(&data, root, &["template", "rm", "readonly"]);
 }
+
+#[test]
+fn switch_saves_current_workspace_and_validates_destination() {
+    let temp = TempDir::new().unwrap();
+    let data = temp.path().join("data");
+    let work = temp.path().join("work");
+    let other = temp.path().join("other");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&other).unwrap();
+    ok(&data, &work, &["create", "first", "--open"]);
+    fs::write(work.join("first.txt"), "saved").unwrap();
+    ok(&data, &other, &["create", "second", "--open"]);
+    fs::write(other.join("second.txt"), "destination").unwrap();
+    fail(&data, &work, &["switch", "missing"]);
+    fail(&data, &work, &["switch", "second"]);
+    assert_eq!(fs::read_to_string(work.join("first.txt")).unwrap(), "saved");
+    ok(&data, &other, &["close"]);
+    ok(&data, &work, &["switch", "second"]);
+    assert_eq!(
+        fs::read_to_string(work.join("second.txt")).unwrap(),
+        "destination"
+    );
+    ok(&data, &work, &["switch", "first"]);
+    assert_eq!(fs::read_to_string(work.join("first.txt")).unwrap(), "saved");
+}
