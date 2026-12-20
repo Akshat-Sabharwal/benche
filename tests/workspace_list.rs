@@ -42,7 +42,8 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
     assert!(
         scoped
             .lines()
-            .any(|line| line.contains("q/") && line.contains("Namespace"))
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["q/", "-", "-", "0", "B", "-"])
     );
     assert!(
         !scoped.contains("n:m:q")
@@ -64,10 +65,15 @@ fn scoped_listing_preserves_leaf_names_and_virtual_namespaces() {
     assert!(!leaves.contains("n:m:q") && !leaves.contains("other"));
     let tree = run(&data, root, &["ls", "--tree"]);
     let parent = tree.lines().find(|line| line.contains(" n/ ")).unwrap();
-    assert!(parent.contains("Namespace"), "{tree}");
+    assert_eq!(
+        parent.split_whitespace().collect::<Vec<_>>(),
+        ["n/", "-", "-", "0", "B", "-"],
+        "{tree}"
+    );
     assert!(
         tree.lines()
-            .any(|line| line.contains("virtual/") && line.contains("Namespace")),
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["virtual/", "-", "-", "0", "B", "-"]),
         "{tree}"
     );
     assert_eq!(tree.lines().filter(|line| line.contains(" n/ ")).count(), 1);
@@ -165,7 +171,8 @@ fn existing_conflicts_remain_accessible_as_separate_workspace_and_container_rows
     );
     assert!(
         tree.lines()
-            .any(|line| line.contains("sample/") && line.contains("Namespace")),
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["sample/", "-", "-", "0", "B", "-"]),
         "{tree}"
     );
     assert!(
@@ -175,4 +182,168 @@ fn existing_conflicts_remain_accessible_as_separate_workspace_and_container_rows
     let after: Value =
         serde_json::from_str(&run(&data, root, &["inspect", "group:child", "--json"])).unwrap();
     assert_eq!(after["id"], id);
+}
+
+#[test]
+fn batch_workspaces_validate_and_aggregate_saved_deltas() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    run(
+        &data,
+        root,
+        &["create", "group:a", "group:nested:b", "other"],
+    );
+    fails(&data, root, &["create", "new", "group"]);
+    assert!(!run(&data, root, &["ls", "--json"]).contains("\"new\""));
+    fails(&data, root, &["create", "same", "same:child"]);
+    fails(&data, root, &["rm", "other", "missing"]);
+    fails(&data, root, &["rename", "other", "new", "group:a", "group"]);
+    fails(
+        &data,
+        root,
+        &[
+            "open",
+            "group:a",
+            "group:nested:b",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            a.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(b.join("existing"), b"occupied").unwrap();
+    fails(
+        &data,
+        root,
+        &[
+            "open",
+            "group:a",
+            "group:nested:b",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            b.to_str().unwrap(),
+        ],
+    );
+    assert!(std::fs::read_dir(&a).unwrap().next().is_none());
+    std::fs::remove_file(b.join("existing")).unwrap();
+    run(
+        &data,
+        root,
+        &[
+            "open",
+            "group:a",
+            "group:nested:b",
+            "--path",
+            a.to_str().unwrap(),
+            "--path",
+            b.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(a.join("file"), b"abc").unwrap();
+    std::fs::write(b.join("file"), b"12345").unwrap();
+    fails(&data, root, &["rm", "other", "group:a"]);
+    fails(&data, root, &["close", "group:a", "other"]);
+    assert!(a.join("file").exists());
+    run(&data, root, &["close", "group:a", "group:nested:b"]);
+    assert!(!a.join("file").exists() && !b.join("file").exists());
+    let listing = run(&data, root, &["ls", "--tree"]);
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["group/", "-", "-", "8", "B", "-"]),
+        "{listing}"
+    );
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.split_whitespace().collect::<Vec<_>>()
+                == ["nested/", "-", "-", "5", "B", "-"]),
+        "{listing}"
+    );
+    let inspected: Vec<Value> = serde_json::from_str(&run(
+        &data,
+        root,
+        &["inspect", "group:a", "group:nested:b", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(inspected[0]["stored_size"], 3);
+    assert_eq!(inspected[1]["stored_size"], 5);
+    let listed: Vec<Value> = serde_json::from_str(&run(
+        &data,
+        root,
+        &["ls", "group", "group:nested", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(listed.len(), 2);
+    run(
+        &data,
+        root,
+        &[
+            "rename",
+            "group:a",
+            "group:nested:b",
+            "group:nested:b",
+            "group:a",
+        ],
+    );
+    let swapped: Vec<Value> = serde_json::from_str(&run(
+        &data,
+        root,
+        &["inspect", "group:a", "group:nested:b", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(swapped[0]["id"], inspected[1]["id"]);
+    assert_eq!(swapped[1]["id"], inspected[0]["id"]);
+    run(&data, root, &["rm", "group:a", "group:nested:b", "other"]);
+    assert_eq!(run(&data, root, &["ls", "--json"]).trim(), "[]");
+}
+
+#[test]
+fn template_batches_preserve_revision_references() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let a = root.join("a");
+    let b = root.join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    std::fs::write(a.join("file"), b"baseline").unwrap();
+    run(
+        &data,
+        root,
+        &[
+            "template",
+            "add",
+            "first",
+            a.to_str().unwrap(),
+            "second",
+            b.to_str().unwrap(),
+        ],
+    );
+    run(&data, root, &["create", "a", "b", "--template", "first"]);
+    fails(&data, root, &["template", "rm", "second", "first"]);
+    assert!(run(&data, root, &["template", "ls"]).contains("second"));
+    run(&data, root, &["open", "a", "--path", b.to_str().unwrap()]);
+    run(&data, &b, &["template", "create", "third", "fourth"]);
+    run(&data, root, &["close", "a"]);
+    run(&data, root, &["rm", "a", "b"]);
+    run(
+        &data,
+        root,
+        &["template", "rm", "first", "second", "third", "fourth"],
+    );
+    let templates = run(&data, root, &["template", "ls"]);
+    assert!(
+        !templates.contains("first")
+            && !templates.contains("second")
+            && !templates.contains("third")
+            && !templates.contains("fourth")
+    );
 }

@@ -290,9 +290,9 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
             };
             list.add_row([
                 group,
-                Cell::new("Namespace"),
                 Cell::new("-"),
                 Cell::new("-"),
+                Cell::new(size(row.node.descendant_delta())).set_alignment(CellAlignment::Right),
                 Cell::new("-"),
             ]);
         }
@@ -324,7 +324,7 @@ pub fn templates(templates: &[TemplateInfo]) {
     println!("{list}");
 }
 
-fn heading(title: &str) {
+pub fn heading(title: &str) {
     println!("\n{}", paint(title, &PRIMARY.ansi(true)));
 }
 

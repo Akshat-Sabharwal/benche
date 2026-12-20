@@ -455,20 +455,56 @@ impl Engine {
         exclusions: Vec<String>,
         package_manager: Option<String>,
     ) -> Result<TemplateInfo> {
+        Ok(self
+            .template_add_many(
+                &[(name.to_owned(), directory.to_path_buf())],
+                exclusions,
+                package_manager,
+            )?
+            .remove(0))
+    }
+
+    pub fn template_add_many(
+        &self,
+        sources: &[(String, PathBuf)],
+        exclusions: Vec<String>,
+        package_manager: Option<String>,
+    ) -> Result<Vec<TemplateInfo>> {
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        let directory = fs::canonicalize(directory)?;
-        let info = self.capture_template(
-            &directory,
-            Self::new_template_revision(&registry, name, exclusions, package_manager)?,
-            None,
-        )?;
-        self.publish_template(&mut registry, &info)?;
-        Ok(info)
+        let mut infos = Vec::new();
+        for (name, directory) in sources {
+            let directory = fs::canonicalize(directory)?;
+            let info = self.capture_template(
+                &directory,
+                Self::new_template_revision(
+                    &registry,
+                    name,
+                    exclusions.clone(),
+                    package_manager.clone(),
+                )?,
+                None,
+            )?;
+            Self::register_template(&mut registry, &info);
+            infos.push(info);
+        }
+        self.save_registry(&registry)?;
+        Ok(infos)
     }
 
     /// Capture a reusable template from the saved files in the active workspace.
     pub fn template_create(&self, name: &str, target: &Path) -> Result<TemplateInfo> {
+        Ok(self
+            .template_create_many(&[name.to_owned()], target)?
+            .remove(0))
+    }
+
+    pub fn template_create_many(
+        &self,
+        names: &[String],
+        target: &Path,
+    ) -> Result<Vec<TemplateInfo>> {
+        ensure_unique(names)?;
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
         let directory = fs::canonicalize(target)?;
@@ -495,19 +531,26 @@ impl Engine {
             exclusions: instance.exclusions.clone(),
             inclusions: instance.inclusions.clone(),
         };
-        let info = self.capture_template(
-            &directory,
-            Self::new_template_revision(&registry, name, vec![], None)?,
-            Some(fallback),
-        )?;
+        let mut infos = Vec::new();
+        for name in names {
+            let info = self.capture_template(
+                &directory,
+                Self::new_template_revision(&registry, name, vec![], None)?,
+                Some(fallback.clone()),
+            )?;
+            Self::register_template(&mut registry, &info);
+            infos.push(info);
+        }
         self.check_session(&session)?;
-        self.publish_template(&mut registry, &info)?;
-        self.log(
-            &instance_id,
-            "template_create",
-            &format!("{}@{}", info.name, info.revision),
-        )?;
-        Ok(info)
+        self.save_registry(&registry)?;
+        for info in &infos {
+            self.log(
+                &instance_id,
+                "template_create",
+                &format!("{}@{}", info.name, info.revision),
+            )?;
+        }
+        Ok(infos)
     }
 
     fn new_template_revision(
@@ -541,12 +584,11 @@ impl Engine {
         })
     }
 
-    fn publish_template(&self, registry: &mut Registry, info: &TemplateInfo) -> Result<()> {
+    fn register_template(registry: &mut Registry, info: &TemplateInfo) {
         registry
             .template_revisions
             .insert(info.name.clone(), info.revision);
         registry.templates.push(info.clone());
-        self.save_registry(registry)
     }
 
     // Capture a complete baseline without modifying the source directory.
@@ -655,24 +697,41 @@ impl Engine {
         Ok(templates)
     }
     pub fn template_remove(&self, name: &str) -> Result<()> {
+        self.template_remove_many(&[name.to_owned()])
+    }
+
+    pub fn template_remove_many(&self, names: &[String]) -> Result<()> {
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        let template = Self::resolve_template(&registry, name)?;
-        ensure!(template.id != "empty", "empty template cannot be removed");
+        let mut templates = Vec::new();
+        let mut ids = BTreeSet::new();
+        for name in names {
+            let template = Self::resolve_template(&registry, name)?;
+            ensure!(template.id != "empty", "empty template cannot be removed");
+            ensure!(
+                ids.insert(template.id.clone()),
+                "duplicate template revision: {name}"
+            );
+            templates.push(template);
+        }
         for id in registry.instances.values() {
             ensure!(
-                self.instance(id)?.template_id != template.id,
+                !ids.contains(&self.instance(id)?.template_id),
                 "template revision is in use"
             );
         }
-        let last_revision = registry
-            .template_revisions
-            .entry(template.name.clone())
-            .or_default();
-        *last_revision = (*last_revision).max(template.revision);
-        registry.templates.retain(|info| info.id != template.id);
+        for template in templates {
+            let last_revision = registry
+                .template_revisions
+                .entry(template.name)
+                .or_default();
+            *last_revision = (*last_revision).max(template.revision);
+        }
+        registry.templates.retain(|info| !ids.contains(&info.id));
         self.save_registry(&registry)?;
-        remove_template_tree(&self.template_dir(&template.id))?;
+        for id in ids {
+            remove_template_tree(&self.template_dir(&id))?;
+        }
         sync_dir(&self.root.join("templates"))
     }
 
@@ -685,15 +744,85 @@ impl Engine {
         incognito: bool,
         target: &Path,
     ) -> Result<InstanceInfo> {
-        validate_name(name)?;
+        let targets = if open || incognito {
+            vec![target.to_path_buf()]
+        } else {
+            vec![]
+        };
+        Ok(self
+            .create_many(
+                &[name.to_owned()],
+                template,
+                exclusions,
+                incognito,
+                &targets,
+            )?
+            .remove(0))
+    }
+
+    /// Create workspaces with a shared template and file policy.
+    pub fn create_many(
+        &self,
+        names: &[String],
+        template: Option<&str>,
+        exclusions: Vec<String>,
+        incognito: bool,
+        targets: &[PathBuf],
+    ) -> Result<Vec<InstanceInfo>> {
+        ensure!(!names.is_empty(), "provide at least one workspace name");
+        ensure!(
+            (targets.is_empty() && !incognito) || targets.len() == names.len(),
+            "provide one target directory per workspace"
+        );
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        validate_workspace_name(&registry, name, None)?;
-        let target = if open || incognito {
-            Some(self.validate_target(&registry, target)?)
-        } else {
-            None
-        };
+        for name in names {
+            validate_name(name)?;
+            validate_workspace_name(&registry, name)?;
+            registry.instances.insert(name.clone(), String::new());
+        }
+        for name in names {
+            registry.instances.remove(name);
+        }
+        let exclusions = normalize_paths(exclusions)?;
+        Self::resolve_template(&registry, template.unwrap_or("empty"))?;
+        let targets = self.validate_targets(&registry, targets)?;
+        for target in &targets {
+            if fs::read_dir(target)?.next().transpose()?.is_some() {
+                ensure!(
+                    template.is_none(),
+                    "adopting a non-empty directory uses its existing files as the baseline; omit --template"
+                );
+                ensure!(
+                    !incognito,
+                    "cannot adopt a non-empty directory into an incognito instance"
+                );
+            }
+        }
+        let mut infos = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            infos.push(self.create_locked(
+                &mut registry,
+                name,
+                template,
+                exclusions.clone(),
+                incognito,
+                targets.get(index).cloned(),
+            )?);
+        }
+        self.save_registry(&registry)?;
+        Ok(infos)
+    }
+
+    fn create_locked(
+        &self,
+        registry: &mut Registry,
+        name: &str,
+        template: Option<&str>,
+        exclusions: Vec<String>,
+        incognito: bool,
+        target: Option<PathBuf>,
+    ) -> Result<InstanceInfo> {
         let instance_id = id();
         let mut adopted_session = None;
         let adopt = match &target {
@@ -736,7 +865,7 @@ impl Engine {
             adopted_session = Some(session);
             info
         } else {
-            Self::resolve_template(&registry, template.unwrap_or("empty"))?
+            Self::resolve_template(registry, template.unwrap_or("empty"))?
         };
         let exclusions = normalize_paths(
             template
@@ -786,14 +915,16 @@ impl Engine {
                 .sessions
                 .insert(instance.id.clone(), session.clone());
         }
-        self.save_registry(&registry)?;
+        if target.is_some() {
+            self.save_registry(registry)?;
+        }
         self.log(&instance.id, "create", name)?;
         if let Some(session) = adopted_session {
             self.log(&instance.id, "adopt", &session.target.display().to_string())?;
         } else if let Some(target) = target {
-            self.open_locked(&mut registry, &instance, target)?;
+            self.open_locked(registry, &instance, target)?;
         }
-        self.info(&registry, name, &instance)
+        self.info(registry, name, &instance)
     }
 
     fn resolve_instance(&self, registry: &Registry, name: &str) -> Result<Instance> {
@@ -829,6 +960,24 @@ impl Engine {
         }
         Ok(target)
     }
+    fn validate_targets(&self, registry: &Registry, targets: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        let mut validated: Vec<PathBuf> = Vec::new();
+        for target in targets {
+            let target = self.validate_target(registry, target)?;
+            let identity = tree::identity(&target)?;
+            for previous in &validated {
+                ensure!(
+                    !target.starts_with(previous)
+                        && !previous.starts_with(&target)
+                        && tree::identity(previous)? != identity,
+                    "workspace target directories overlap"
+                );
+            }
+            validated.push(target);
+        }
+        Ok(validated)
+    }
+
     fn source(
         &self,
         instance: &Instance,
@@ -890,12 +1039,40 @@ impl Engine {
         self.log(&instance.id, "open", &session.target.display().to_string())
     }
     pub fn open(&self, name: &str, target: &Path) -> Result<InstanceInfo> {
+        Ok(self
+            .open_many(&[name.to_owned()], &[target.to_path_buf()])?
+            .remove(0))
+    }
+
+    pub fn open_many(&self, names: &[String], targets: &[PathBuf]) -> Result<Vec<InstanceInfo>> {
+        ensure!(
+            !names.is_empty() && names.len() == targets.len(),
+            "provide one target directory per workspace"
+        );
+        ensure_unique(names)?;
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        let instance = self.resolve_instance(&registry, name)?;
-        let target = self.validate_target(&registry, target)?;
-        self.open_locked(&mut registry, &instance, target)?;
-        self.info(&registry, name, &instance)
+        let targets = self.validate_targets(&registry, targets)?;
+        let mut instances = Vec::new();
+        for (name, target) in names.iter().zip(&targets) {
+            let instance = self.resolve_instance(&registry, name)?;
+            ensure!(
+                !registry.sessions.contains_key(&instance.id),
+                "instance {name} already has an active session"
+            );
+            ensure!(
+                fs::read_dir(target)?.next().is_none(),
+                "target directory is not empty: {}",
+                target.display()
+            );
+            instances.push(instance);
+        }
+        let mut infos = Vec::new();
+        for ((name, instance), target) in names.iter().zip(&instances).zip(targets) {
+            self.open_locked(&mut registry, instance, target)?;
+            infos.push(self.info(&registry, name, instance)?);
+        }
+        Ok(infos)
     }
     fn check_session(&self, session: &Session) -> Result<()> {
         ensure!(
@@ -932,27 +1109,59 @@ impl Engine {
             .map(|(name, _)| name.clone())
             .context("missing instance name")?;
         let instance = self.instance(&id)?;
+        self.close_locked(&mut registry, &name, &instance)
+    }
+
+    pub fn close_many(&self, names: &[String]) -> Result<Vec<InstanceInfo>> {
+        ensure_unique(names)?;
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let mut instances = Vec::new();
+        for name in names {
+            let instance = self.resolve_instance(&registry, name)?;
+            self.closable_session(&registry, &instance)?;
+            instances.push(instance);
+        }
+        names
+            .iter()
+            .zip(&instances)
+            .map(|(name, instance)| self.close_locked(&mut registry, name, instance))
+            .collect()
+    }
+
+    fn closable_session(&self, registry: &Registry, instance: &Instance) -> Result<Session> {
         let session = registry
             .sessions
-            .get(&id)
-            .context("missing session")?
+            .get(&instance.id)
+            .context("workspace is not open")?
             .clone();
         self.check_session(&session)?;
         ensure!(
             matches!(session.phase, Phase::Open | Phase::Saving),
             "operation pending; run devspace recover"
         );
+        Ok(session)
+    }
+
+    fn close_locked(
+        &self,
+        registry: &mut Registry,
+        name: &str,
+        instance: &Instance,
+    ) -> Result<InstanceInfo> {
+        let session = self.closable_session(registry, instance)?;
+        let id = &instance.id;
         registry
             .sessions
-            .get_mut(&id)
+            .get_mut(id)
             .context("missing session")?
             .phase = Phase::Saving;
-        self.save_registry(&registry)?;
+        self.save_registry(registry)?;
         let actual = tree::scan(&session.target)?;
         let generation = if instance.incognito {
             None
         } else {
-            Some(self.snapshot(&instance, &session, &actual)?)
+            Some(self.snapshot(instance, &session, &actual)?)
         };
         self.check_session(&session)?;
         ensure!(
@@ -961,14 +1170,14 @@ impl Engine {
         );
         registry
             .sessions
-            .get_mut(&id)
+            .get_mut(id)
             .context("missing session")?
             .phase = Phase::Ready {
             generation,
             expected: actual,
         };
-        self.save_registry(&registry)?;
-        self.finish_close(&mut registry, &name, &instance, false)
+        self.save_registry(registry)?;
+        self.finish_close(registry, name, instance, false)
     }
 
     fn snapshot(
@@ -1354,7 +1563,19 @@ impl Engine {
 
     /// List descendants of a semantic namespace, or all instances without a scope.
     pub fn list_under(&self, scope: Option<&str>, live_sizes: bool) -> Result<Vec<InstanceInfo>> {
-        if let Some(scope) = scope {
+        self.list_under_many(
+            &scope.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+            live_sizes,
+        )
+    }
+
+    pub fn list_under_many(
+        &self,
+        scopes: &[String],
+        live_sizes: bool,
+    ) -> Result<Vec<InstanceInfo>> {
+        ensure_unique(scopes)?;
+        for scope in scopes {
             validate_name(scope)?;
         }
         let _lock = self.lock()?;
@@ -1362,7 +1583,9 @@ impl Engine {
         registry
             .instances
             .iter()
-            .filter(|(name, _)| scope.is_none_or(|scope| is_descendant(name, scope)))
+            .filter(|(name, _)| {
+                scopes.is_empty() || scopes.iter().any(|scope| is_descendant(name, scope))
+            })
             .map(|(name, id)| {
                 let instance = self.instance(id)?;
                 if live_sizes {
@@ -1384,12 +1607,24 @@ impl Engine {
 
     /// Inspect the effective file tree, declared infrastructure and recent history.
     pub fn inspect_details(&self, name: &str) -> Result<WorkspaceDetails> {
+        Ok(self.inspect_many(&[name.to_owned()])?.remove(0))
+    }
+
+    pub fn inspect_many(&self, names: &[String]) -> Result<Vec<WorkspaceDetails>> {
+        ensure_unique(names)?;
         let _lock = self.lock()?;
         let registry = self.registry()?;
-        let instance = self.resolve_instance(&registry, name)?;
+        names
+            .iter()
+            .map(|name| self.inspect_details_locked(&registry, name))
+            .collect()
+    }
+
+    fn inspect_details_locked(&self, registry: &Registry, name: &str) -> Result<WorkspaceDetails> {
+        let instance = self.resolve_instance(registry, name)?;
         let generation = self.generation(&instance)?;
         let baseline = self.template_manifest(&instance.template_id)?;
-        let live = self.live_manifest(&registry, &instance)?;
+        let live = self.live_manifest(registry, &instance)?;
         let effective = match &live {
             Some(manifest) => Cow::Owned(filtered(
                 manifest,
@@ -1400,7 +1635,7 @@ impl Engine {
             None => Cow::Borrowed(&generation.effective),
         };
         let info = self.describe(
-            &registry,
+            registry,
             name,
             &instance,
             &generation.effective,
@@ -1471,44 +1706,84 @@ impl Engine {
         })
     }
     pub fn rename(&self, name: &str, new_name: &str) -> Result<InstanceInfo> {
-        validate_name(new_name)?;
-        let _lock = self.lock()?;
-        let mut registry = self.registry()?;
-        let instance = self.resolve_instance(&registry, name)?;
-        validate_workspace_name(&registry, new_name, Some(name))?;
-        registry.instances.remove(name);
-        registry
-            .instances
-            .insert(new_name.into(), instance.id.clone());
-        self.save_registry(&registry)?;
-        self.log(&instance.id, "rename", &format!("{name} -> {new_name}"))?;
-        self.info(&registry, new_name, &instance)
+        Ok(self
+            .rename_many(&[(name.to_owned(), new_name.to_owned())])?
+            .remove(0))
     }
-    pub fn remove(&self, name: &str) -> Result<()> {
+
+    pub fn rename_many(&self, pairs: &[(String, String)]) -> Result<Vec<InstanceInfo>> {
         let _lock = self.lock()?;
         let mut registry = self.registry()?;
-        let instance = self.resolve_instance(&registry, name)?;
-        ensure!(
-            !registry.sessions.contains_key(&instance.id),
-            "close the instance before removing it"
-        );
-        registry.instances.remove(name);
-        let private_baseline = registry
+        let mut instances = Vec::new();
+        for (name, new_name) in pairs {
+            validate_name(new_name)?;
+            ensure!(name != new_name, "instance {name} already exists");
+            let instance = self.resolve_instance(&registry, name)?;
+            registry.instances.remove(name);
+            instances.push(instance);
+        }
+        for ((_, new_name), instance) in pairs.iter().zip(&instances) {
+            validate_workspace_name(&registry, new_name)?;
+            registry
+                .instances
+                .insert(new_name.clone(), instance.id.clone());
+        }
+        let infos = pairs
+            .iter()
+            .zip(&instances)
+            .map(|((_, new_name), instance)| self.info(&registry, new_name, instance))
+            .collect::<Result<Vec<_>>>()?;
+        self.save_registry(&registry)?;
+        for ((name, new_name), instance) in pairs.iter().zip(&instances) {
+            self.log(&instance.id, "rename", &format!("{name} -> {new_name}"))?;
+        }
+        Ok(infos)
+    }
+
+    pub fn remove(&self, name: &str) -> Result<()> {
+        self.remove_many(&[name.to_owned()])
+    }
+
+    pub fn remove_many(&self, names: &[String]) -> Result<()> {
+        ensure_unique(names)?;
+        let _lock = self.lock()?;
+        let mut registry = self.registry()?;
+        let mut instances = Vec::new();
+        for name in names {
+            let instance = self.resolve_instance(&registry, name)?;
+            ensure!(
+                !registry.sessions.contains_key(&instance.id),
+                "close the instance {name} before removing it"
+            );
+            instances.push(instance);
+        }
+        let ids: BTreeSet<_> = instances.iter().map(|instance| &instance.id).collect();
+        let private_baselines: Vec<_> = registry
             .templates
             .iter()
-            .find(|template| template.owner.as_deref() == Some(&instance.id))
-            .map(|template| template.id.clone());
-        if let Some(id) = &private_baseline {
-            registry.templates.retain(|template| &template.id != id);
+            .filter(|template| {
+                template
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| ids.contains(owner))
+            })
+            .map(|template| template.id.clone())
+            .collect();
+        for name in names {
+            registry.instances.remove(name);
         }
+        registry
+            .templates
+            .retain(|template| !private_baselines.contains(&template.id));
         self.save_registry(&registry)?;
-        fs::remove_dir_all(self.instance_dir(&instance.id))?;
-        sync_dir(&self.root.join("instances"))?;
-        if let Some(id) = private_baseline {
-            remove_template_tree(&self.template_dir(&id))?;
-            sync_dir(&self.root.join("templates"))?;
+        for instance in instances {
+            fs::remove_dir_all(self.instance_dir(&instance.id))?;
         }
-        Ok(())
+        sync_dir(&self.root.join("instances"))?;
+        for id in private_baselines {
+            remove_template_tree(&self.template_dir(&id))?;
+        }
+        sync_dir(&self.root.join("templates"))
     }
     fn log(&self, id: &str, event: &str, detail: &str) -> Result<()> {
         let mut log = OpenOptions::new()
@@ -1537,6 +1812,14 @@ fn remove_template_tree(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+fn ensure_unique(names: &[String]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        ensure!(seen.insert(name), "duplicate name: {name}");
+    }
+    Ok(())
+}
+
 fn validate_name(name: &str) -> Result<()> {
     ensure!(
         name.split(':').all(|part| !part.is_empty()
@@ -1553,16 +1836,12 @@ fn is_descendant(name: &str, namespace: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
-fn validate_workspace_name(registry: &Registry, name: &str, replacing: Option<&str>) -> Result<()> {
+fn validate_workspace_name(registry: &Registry, name: &str) -> Result<()> {
     ensure!(
         !registry.instances.contains_key(name),
         "instance {name} already exists"
     );
-    for existing in registry
-        .instances
-        .keys()
-        .filter(|existing| Some(existing.as_str()) != replacing)
-    {
+    for existing in registry.instances.keys() {
         ensure!(
             !is_descendant(name, existing),
             "workspace {existing} occupies that namespace; choose a container that is not a workspace"

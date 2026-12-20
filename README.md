@@ -150,13 +150,37 @@ devspace rm systems:storage:kv
 
 The `rm` command removes a closed instance immediately. An open instance must be closed first.
 
-`ls` shows the first level of namespace containers and workspaces in borderless columns. Containers are bold and end in `/`, and workspaces show their status, template, stored delta and location. Namespace containers are inferred from colon-separated names. Use `devspace ls <spacename>` to navigate into a group and list its immediate contents. `--tree` prints the full hierarchy, and `--json` returns the actual workspace records under the selected scope. Tab completion includes namespace names.
+`ls` shows the first level of namespace containers and workspaces in borderless columns. Containers are bold and end in `/`, and workspaces show their status, template, stored delta and location. Namespace containers are inferred from colon-separated names. Their status is a hyphen and their delta is the sum of all descendant workspaces’ stored deltas. Use `devspace ls <spacename>` to navigate into a group and list its immediate contents. `--tree` prints the full hierarchy, and `--json` returns the actual workspace records under the selected scope. Tab completion includes namespace names.
 
 `inspect` displays a compact overview, file changes, declared services, template configuration and recent session history. Use `--view overview|files|services|config|history` to see a focused section without the other details. Services are read from the effective Compose file declarations. Live Docker state will be available with the infrastructure integration. `close` displays progress in an interactive terminal and reports success once the workspace is safely saved and cleared.
 
 In an interactive terminal, `inspect` presents a compact inline grid with a navigable file tree. Use the up/down arrows to select a row, Enter or a mouse click to toggle a directory, and left/right to collapse or expand. Press `q` or Esc to return to the shell. The focused `--view files` command gives the tree the full available width.
 
 The tree starts collapsed after two directory levels. Use `--depth <n>` to set the initial expansion, `--depth 0` for all levels, or `--branch <relative-path>` to focus on a subtree. Known excluded entries are marked and collapsed by default. Pass `--hide-excluded` to omit them from the tree and its JSON file listing. Excluded files that have already been discarded are represented only when their paths are still known from the saved template baseline. Redirected output remains suitable for scripts.
+
+### Batch operations
+
+Pass several workspace names to create, inspect, open, close or remove them together. Creation flags apply to every workspace in the batch.
+
+```sh
+devspace create group:w1 group:w2 group:w3 --template rust
+devspace ls group other-group
+devspace inspect group:w1 group:w2
+devspace open group:w1 group:w2 --path ~/work/w1 --path ~/work/w2
+devspace close group:w1 group:w2
+devspace rename group:w1 group:alpha group:w2 group:beta
+devspace rm group:alpha group:beta group:w3
+```
+
+For batch opens, the existing target directories correspond to the workspace names in order. The same repeated `--path` option works with `create --open` and `create --incognito`. Running `close` without arguments still closes the current workspace. Batch inspection prints each workspace's details and returns an array in JSON mode. Scoped JSON listings include each matching workspace once. Names and conflicts are checked before registry changes, and each open or close is a recoverable session operation.
+
+Templates also accept batches. Import uses alternating template names and source directories, and capture uses the current open workspace as the source for every name.
+
+```sh
+devspace template add rust ~/templates/rust node ~/templates/node
+devspace template create starter starter-copy
+devspace template rm rust@1 node@1
+```
 
 ## Shell completion
 

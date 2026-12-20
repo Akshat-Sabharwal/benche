@@ -7,6 +7,16 @@ pub(crate) struct Namespace<'a> {
     pub children: BTreeMap<String, Namespace<'a>>,
 }
 
+impl Namespace<'_> {
+    pub fn descendant_delta(&self) -> u64 {
+        self.children.values().fold(0, |total, child| {
+            total
+                .saturating_add(child.workspace.map_or(0, |info| info.stored_size))
+                .saturating_add(child.descendant_delta())
+        })
+    }
+}
+
 pub(crate) struct WorkspaceTree<'a> {
     roots: BTreeMap<String, Namespace<'a>>,
 }

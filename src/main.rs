@@ -4,13 +4,13 @@ mod output;
 mod palette;
 mod workspace_tree;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::{ArgValueCompleter, CompleteEnv, CompletionCandidate};
 use devspace::Engine;
 use output::{FileViewOptions, InspectView};
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io::{self, IsTerminal},
     path::PathBuf,
     process::ExitCode,
@@ -34,7 +34,8 @@ struct Cli {
 enum Command {
     /// Create a workspace from a template or adopt an existing project.
     Create {
-        name: String,
+        #[arg(value_name = "name", required = true)]
+        names: Vec<String>,
         #[arg(long, add = ArgValueCompleter::new(complete_templates))]
         template: Option<String>,
         #[arg(
@@ -45,6 +46,9 @@ enum Command {
         /// Create a disposable workspace and open it immediately.
         #[arg(long)]
         incognito: bool,
+        /// Target directories, one per workspace opened (repeatable).
+        #[arg(long = "path", value_hint = ValueHint::DirPath)]
+        paths: Vec<PathBuf>,
         #[arg(
             long = "exclude",
             help = "Omit matching names or relative paths from saved workspaces (repeatable)"
@@ -53,18 +57,23 @@ enum Command {
     },
     /// Open a saved workspace in an empty directory.
     Open {
-        #[arg(add = ArgValueCompleter::new(complete_instances))]
-        name: String,
-        #[arg(long, value_hint = ValueHint::DirPath)]
-        path: Option<PathBuf>,
+        #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_instances))]
+        names: Vec<String>,
+        /// Target directories, in the same order as the workspace names.
+        #[arg(long = "path", value_hint = ValueHint::DirPath)]
+        paths: Vec<PathBuf>,
     },
     /// Save the active workspace and clear its working files.
-    Close,
+    Close {
+        /// Close named workspaces, or the workspace in the current directory.
+        #[arg(value_name = "name", add = ArgValueCompleter::new(complete_instances))]
+        names: Vec<String>,
+    },
     /// List workspaces and their current status.
     Ls {
         /// List the contents of this semantic space.
         #[arg(value_name = "spacename", add = ArgValueCompleter::new(complete_spaces))]
-        space: Option<String>,
+        spaces: Vec<String>,
         /// List all levels of the namespace hierarchy.
         #[arg(long)]
         tree: bool,
@@ -74,8 +83,8 @@ enum Command {
     },
     /// Inspect workspace files, declared services, configuration and history.
     Inspect {
-        #[arg(add = ArgValueCompleter::new(complete_instances))]
-        name: String,
+        #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_instances))]
+        names: Vec<String>,
         /// Select a focused inspection section.
         #[arg(long, value_enum, default_value = "summary")]
         view: InspectView,
@@ -94,14 +103,14 @@ enum Command {
     },
     /// Rename a workspace while preserving its identity and contents.
     Rename {
-        #[arg(add = ArgValueCompleter::new(complete_instances))]
-        name: String,
-        new_name: String,
+        /// Alternating existing and new workspace names.
+        #[arg(value_name = "old-name new-name", num_args = 2.., required = true, add = ArgValueCompleter::new(complete_instances))]
+        names: Vec<String>,
     },
     /// Permanently remove a closed workspace.
     Rm {
-        #[arg(add = ArgValueCompleter::new(complete_instances))]
-        name: String,
+        #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_instances))]
+        names: Vec<String>,
     },
     /// Resolve interrupted opens or closes and safely resume pending cleanup.
     Recover,
@@ -136,6 +145,9 @@ enum TemplateCommand {
         /// Existing directory containing the template files.
         #[arg(value_name = "src-dir", value_hint = ValueHint::DirPath)]
         src_dir: PathBuf,
+        /// Additional name and source directory pairs.
+        #[arg(value_name = "name src-dir")]
+        others: Vec<OsString>,
         #[arg(
             long = "exclude",
             help = "Omit matching names or relative paths from the template (repeatable)"
@@ -150,15 +162,15 @@ enum TemplateCommand {
     /// Save the current open project's files as a new template revision.
     Create {
         /// Name for the reusable template.
-        #[arg(value_name = "name", add = ArgValueCompleter::new(complete_template_names))]
-        name: String,
+        #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_template_names))]
+        names: Vec<String>,
     },
     /// List available template revisions and policies.
     Ls,
     /// Remove an unused template revision.
     Rm {
-        #[arg(add = ArgValueCompleter::new(complete_templates))]
-        name: String,
+        #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_templates))]
+        names: Vec<String>,
     },
 }
 
@@ -226,6 +238,17 @@ fn matching_candidates(names: Vec<String>, current: &OsStr) -> Vec<CompletionCan
         .collect()
 }
 
+fn opening_paths(names: &[String], mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    if names.len() == 1 && paths.is_empty() {
+        paths.push(std::env::current_dir()?);
+    }
+    ensure!(
+        paths.len() == names.len(),
+        "provide one --path per workspace, in name order"
+    );
+    Ok(paths)
+}
+
 fn run() -> Result<()> {
     // Shells register a completion function through this environment-only
     // protocol. Completing a line never runs a workspace command.
@@ -258,110 +281,165 @@ fn run() -> Result<()> {
     let engine = Engine::new(cli.data_dir)?;
     match cli.command {
         Command::Create {
-            name,
+            names,
             template,
             open,
             incognito,
+            paths,
             exclusions,
         } => {
-            let cwd = std::env::current_dir()?;
-            let info = output::progress(format!("Creating {name}…"), || {
-                engine.create(
-                    &name,
-                    template.as_deref(),
-                    exclusions,
-                    open || incognito,
-                    incognito,
-                    &cwd,
-                )
-            })?;
-            let detail = info.path.as_ref().map_or_else(
-                || "closed".into(),
-                |path| format!("open · {}", output::location(path)),
-            );
-            output::success(
-                if info.incognito {
-                    "Created temporary workspace"
-                } else {
-                    "Created workspace"
-                },
-                &info.name,
-                Some(&detail),
-            );
-        }
-        Command::Open { name, path } => {
-            let target = match path {
-                Some(path) => path,
-                None => std::env::current_dir()?,
-            };
-            let info =
-                output::progress(format!("Opening {name}…"), || engine.open(&name, &target))?;
-            let location = info.path.as_ref().map(|path| output::location(path));
-            output::success("Opened", &info.name, location.as_deref());
-        }
-        Command::Close => {
-            let target = std::env::current_dir()?;
-            let info = output::progress("Saving workspace…", || engine.close(&target))?;
-            if info.incognito {
-                output::success("Discarded temporary workspace", &info.name, None);
+            let paths = if open || incognito {
+                opening_paths(&names, paths)?
             } else {
+                ensure!(paths.is_empty(), "--path requires --open or --incognito");
+                paths
+            };
+            let infos = output::progress("Creating workspaces…", || {
+                engine.create_many(&names, template.as_deref(), exclusions, incognito, &paths)
+            })?;
+            for info in infos {
+                let detail = info.path.as_ref().map_or_else(
+                    || "closed".into(),
+                    |path| format!("open · {}", output::location(path)),
+                );
                 output::success(
-                    "Saved and closed",
+                    if info.incognito {
+                        "Created temporary workspace"
+                    } else {
+                        "Created workspace"
+                    },
                     &info.name,
-                    Some(&format!("{} stored delta", output::size(info.stored_size))),
+                    Some(&detail),
                 );
             }
         }
-        Command::Ls { space, tree, json } => {
-            let instances = engine.list_under(space.as_deref(), json)?;
+        Command::Open { names, paths } => {
+            let paths = opening_paths(&names, paths)?;
+            // Each directory has an independent recoverable session.
+            for info in
+                output::progress("Opening workspaces…", || engine.open_many(&names, &paths))?
+            {
+                let location = info.path.as_ref().map(|path| output::location(path));
+                output::success("Opened", &info.name, location.as_deref());
+            }
+        }
+        Command::Close { names } => {
+            let infos = output::progress("Saving workspaces…", || {
+                if names.is_empty() {
+                    Ok(vec![engine.close(&std::env::current_dir()?)?])
+                } else {
+                    engine.close_many(&names)
+                }
+            })?;
+            for info in infos {
+                if info.incognito {
+                    output::success("Discarded temporary workspace", &info.name, None);
+                } else {
+                    output::success(
+                        "Saved and closed",
+                        &info.name,
+                        Some(&format!("{} stored delta", output::size(info.stored_size))),
+                    );
+                }
+            }
+        }
+        Command::Ls { spaces, tree, json } => {
+            let instances = engine.list_under_many(&spaces, json)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&instances)?);
+            } else if spaces.is_empty() {
+                output::workspaces(&instances, tree, None);
             } else {
-                output::workspaces(&instances, tree, space.as_deref());
+                for (index, space) in spaces.iter().enumerate() {
+                    if spaces.len() > 1 {
+                        if index > 0 {
+                            println!();
+                        }
+                        output::heading(space);
+                    }
+                    let scoped: Vec<_> = instances
+                        .iter()
+                        .filter(|info| {
+                            info.name
+                                .strip_prefix(space)
+                                .is_some_and(|rest| rest.starts_with(':'))
+                        })
+                        .cloned()
+                        .collect();
+                    output::workspaces(&scoped, tree, Some(space));
+                }
             }
         }
         Command::Inspect {
-            name,
+            names,
             view,
             depth,
             branch,
             hide_excluded,
             json,
         } => {
-            let mut details = engine.inspect_details(&name)?;
+            let mut details = engine.inspect_many(&names)?;
             let mut file_options = FileViewOptions {
                 depth,
                 branch,
                 hide_excluded,
             };
-            file_options.select(&mut details.files)?;
+            for item in &mut details {
+                file_options.select(&mut item.files)?;
+            }
             if json {
-                let value = match view {
-                    InspectView::Summary => serde_json::to_value(&details)?,
-                    InspectView::Overview => serde_json::to_value(&details.info)?,
-                    InspectView::Files => serde_json::to_value(&details.files)?,
-                    InspectView::Services => serde_json::to_value(&details.infrastructure)?,
-                    InspectView::Config => {
-                        serde_json::json!({"package_manager": details.info.package_manager, "inclusions": details.info.inclusions, "exclusions": details.info.exclusions, "template_config_excluded": details.info.template_config_excluded})
-                    }
-                    InspectView::History => serde_json::to_value(&details.history)?,
-                };
-                println!("{}", serde_json::to_string_pretty(&value)?);
-            } else if matches!(view, InspectView::Summary | InspectView::Files)
+                let values = details.iter().map(|details| {
+                    Ok(match view {
+                        InspectView::Summary => serde_json::to_value(details)?,
+                        InspectView::Overview => serde_json::to_value(&details.info)?,
+                        InspectView::Files => serde_json::to_value(&details.files)?,
+                        InspectView::Services => serde_json::to_value(&details.infrastructure)?,
+                        InspectView::Config => {
+                            serde_json::json!({"package_manager": details.info.package_manager, "inclusions": details.info.inclusions, "exclusions": details.info.exclusions, "template_config_excluded": details.info.template_config_excluded})
+                        }
+                        InspectView::History => serde_json::to_value(&details.history)?,
+                    })
+                }).collect::<Result<Vec<_>>>()?;
+                if values.len() == 1 {
+                    println!("{}", serde_json::to_string_pretty(&values[0])?);
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&values)?);
+                }
+            } else if details.len() == 1
+                && matches!(view, InspectView::Summary | InspectView::Files)
                 && inline_terminal::available()
             {
-                inline_inspector::run(&details, view, &file_options)?;
+                inline_inspector::run(&details[0], view, &file_options)?;
             } else {
-                output::inspect(&details, view, &file_options);
+                for (index, details) in details.iter().enumerate() {
+                    if index > 0 {
+                        println!();
+                    }
+                    output::inspect(details, view, &file_options);
+                }
             }
         }
-        Command::Rename { name, new_name } => {
-            engine.rename(&name, &new_name)?;
-            output::success("Renamed", &format!("{name} → {new_name}"), None);
+        Command::Rename { names } => {
+            ensure!(
+                names.len() % 2 == 0,
+                "provide an old name and new name for each workspace"
+            );
+            let pairs: Vec<_> = names
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect();
+            engine.rename_many(&pairs)?;
+            for (name, new_name) in pairs {
+                output::success("Renamed", &format!("{name} → {new_name}"), None);
+            }
         }
-        Command::Rm { name } => {
-            output::progress(format!("Removing {name}…"), || engine.remove(&name))?;
-            output::success("Removed", &name, None);
+        Command::Rm { names } => {
+            output::progress("Removing workspaces…", || engine.remove_many(&names))?;
+            for name in names {
+                output::success("Removed", &name, None);
+            }
         }
         Command::Recover => {
             let messages =
@@ -378,35 +456,53 @@ fn run() -> Result<()> {
             TemplateCommand::Add {
                 name,
                 src_dir,
+                others,
                 exclusions,
                 package_manager,
             } => {
-                let template = output::progress(format!("Importing {name}…"), || {
-                    engine.template_add(&name, &src_dir, exclusions, package_manager)
-                })?;
-                output::success(
-                    "Added template",
-                    &format!("{}@{}", template.name, template.revision),
-                    Some(&output::size(template.logical_size)),
+                ensure!(
+                    others.len() % 2 == 0,
+                    "provide a name and source directory for each template"
                 );
+                let mut sources = vec![(name, src_dir)];
+                for pair in others.as_chunks::<2>().0 {
+                    let name = pair[0]
+                        .to_str()
+                        .ok_or_else(|| anyhow::anyhow!("template names must be UTF-8"))?;
+                    sources.push((name.to_owned(), PathBuf::from(&pair[1])));
+                }
+                let templates = output::progress("Importing templates…", || {
+                    engine.template_add_many(&sources, exclusions, package_manager)
+                })?;
+                for template in templates {
+                    output::success(
+                        "Added template",
+                        &format!("{}@{}", template.name, template.revision),
+                        Some(&output::size(template.logical_size)),
+                    );
+                }
             }
-            TemplateCommand::Create { name } => {
+            TemplateCommand::Create { names } => {
                 let target = std::env::current_dir()?;
-                let template = output::progress(format!("Capturing {name}…"), || {
-                    engine.template_create(&name, &target)
+                let templates = output::progress("Capturing templates…", || {
+                    engine.template_create_many(&names, &target)
                 })?;
-                output::success(
-                    "Created template",
-                    &format!("{}@{}", template.name, template.revision),
-                    Some(&output::size(template.logical_size)),
-                );
+                for template in templates {
+                    output::success(
+                        "Created template",
+                        &format!("{}@{}", template.name, template.revision),
+                        Some(&output::size(template.logical_size)),
+                    );
+                }
             }
             TemplateCommand::Ls => output::templates(&engine.templates()?),
-            TemplateCommand::Rm { name } => {
-                output::progress(format!("Removing template {name}…"), || {
-                    engine.template_remove(&name)
+            TemplateCommand::Rm { names } => {
+                output::progress("Removing templates…", || {
+                    engine.template_remove_many(&names)
                 })?;
-                output::success("Removed template", &name, None);
+                for name in names {
+                    output::success("Removed template", &name, None);
+                }
             }
         },
         Command::Config { .. } => unreachable!(),
