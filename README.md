@@ -19,13 +19,13 @@ Ensure `~/.local/bin` is on your PATH. The dashboard is available on the `tui` b
 
 Run `benche` to open the dashboard. Use `1`, `2` and `3` for Workspaces, Templates and Settings.
 
-- Move between tiles with the arrow keys or click a tile. Groups appear above workspace tiles. Enter opens a group or inspects a workspace. Backspace goes up one level.
-- In the inspector, use ← and → to switch between Overview, Files and the workspace log. Esc returns to the same tile.
+- Move between tiles with the arrow keys or click a tile. Enter opens a group, and Backspace goes up one level.
+- Press Tab to focus details. Use ← and → to switch between Overview, Files and the workspace log. Press `z` to enlarge or restore the current view.
 - Press `i` for the current file tree. Click a folder or press Enter to expand it. Grey entries are excluded. Backspace jumps to the parent folder. Press `x` to hide or show excluded entries.
-- Press `l` for the latest 100 Git commits. Without a repository, Spacelog shows files created, modified or deleted since the previous save. Closing or switching records pending changes. Excluded files and unchanged saves are skipped. Use F5 to refresh pending changes.
+- Press `l` for the latest 100 Git commits. Without a repository, Spacelog shows files created, modified or deleted since the previous save. Closing or switching records pending changes. Excluded files and unchanged saves are skipped.
 - Use `/` to search, `f` to filter by state, and `v` to toggle a flat view. Space selects multiple workspaces or an entire group.
-- In Templates, `b` switches between saved templates and built-in starters. A name like `team:web:starter` creates two nested groups.
-- `Ctrl+P` opens actions. Switch categories with Tab or type to search across them. `?` shows shortcuts and `q` quits.
+- In Templates, `b` switches between saved templates and built-in starters.
+- `Ctrl+P` opens actions by category. Type to search all categories. `?` shows shortcuts, F5 refreshes, and `q` quits.
 
 ## Create and switch workspaces
 
