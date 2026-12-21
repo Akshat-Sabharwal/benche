@@ -1,4 +1,4 @@
-use super::{App, DetailTab, Dialog, Focus, NavRow, Page, RowKind};
+use super::{Action, App, DetailTab, Dialog, Focus, NavRow, Page, RowKind};
 use crate::{
     output,
     palette::{ACCENT, FAILURE, PRIMARY, Rgb, SUCCESS},
@@ -6,34 +6,26 @@ use crate::{
 use benche::{FileInfo, InstanceInfo};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
+const GAP: u16 = 2;
+const TILE_HEIGHT: u16 = 4;
+
+#[derive(Default)]
 pub(super) struct Geometry {
-    pub pages: [(Page, Rect); 3],
-    pub tabs: [(DetailTab, Rect); 4],
+    pub pages: Vec<(Page, Rect)>,
+    pub tabs: Vec<(DetailTab, Rect)>,
     pub nav: Rect,
+    pub tiles: Vec<(usize, Rect)>,
+    pub columns: usize,
+    pub back: Rect,
+    pub content: Rect,
     pub file_area: Rect,
     pub modal: Rect,
-}
-
-impl Default for Geometry {
-    fn default() -> Self {
-        Self {
-            pages: [
-                (Page::Workspaces, Rect::default()),
-                (Page::Templates, Rect::default()),
-                (Page::Settings, Rect::default()),
-            ],
-            tabs: DetailTab::ALL.map(|tab| (tab, Rect::default())),
-            nav: Rect::default(),
-            file_area: Rect::default(),
-            modal: Rect::default(),
-        }
-    }
 }
 
 fn color(rgb: Rgb) -> Style {
@@ -43,18 +35,20 @@ fn color(rgb: Rgb) -> Style {
         Style::default()
     }
 }
-fn primary() -> Style {
+pub(super) fn primary() -> Style {
     color(PRIMARY).add_modifier(Modifier::BOLD)
 }
-fn accent() -> Style {
+pub(super) fn accent() -> Style {
     color(ACCENT).add_modifier(Modifier::BOLD)
 }
-fn dim() -> Style {
+pub(super) fn dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
-fn panel<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
+pub(super) fn panel<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
     Block::default()
         .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(1))
         .border_style(if focused { color(ACCENT) } else { dim() })
         .title(title)
 }
@@ -75,34 +69,60 @@ fn padding(len: usize) -> String {
 }
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
-    let area = frame.area();
+    let screen = frame.area();
     app.geometry = Geometry::default();
-    if area.width < 22 || area.height < 7 {
-        frame.render_widget(Paragraph::new("Resize terminal or press q to quit"), area);
+    if screen.width < 26 || screen.height < 7 {
+        frame.render_widget(Paragraph::new("Resize terminal or press q to quit"), screen);
         return;
     }
-    let sections = Layout::vertical([
-        Constraint::Length(2),
+    let area = screen.inner(Margin {
+        horizontal: if screen.width < 50 { 1 } else { GAP },
+        vertical: u16::from(screen.height >= 24),
+    });
+    let [top, body, bottom] = Layout::vertical([
+        Constraint::Length(if area.height >= 15 { 2 } else { 1 }),
         Constraint::Min(2),
-        Constraint::Length(2),
+        Constraint::Length(if area.height >= 12 { 2 } else { 1 }),
     ])
-    .split(area);
-    header(frame, sections[0], app);
-    if sections[1].width >= 68 {
-        let columns = Layout::horizontal([
-            Constraint::Percentage(42),
+    .areas(area);
+    header(frame, top, app);
+    let rows = app.rows();
+    app.nav_selected = app.nav_selected.min(rows.len().saturating_sub(1));
+    let compact = body.height < 13;
+    let show_nav = !app.zoom && (!compact || app.focus == Focus::Navigation);
+    let show_details = app.zoom || !compact || app.focus == Focus::Details;
+    let mut detail = body;
+    if show_nav {
+        let columns = ((body.width + GAP) / 26).clamp(1, 6) as usize;
+        app.geometry.columns = columns;
+        let max_height = if show_details {
+            body.height.saturating_sub(12)
+        } else {
+            body.height
+        };
+        let visible_rows = (max_height / (TILE_HEIGHT + 1)).max(1) as usize;
+        let count = rows.len().div_ceil(columns).min(visible_rows);
+        let height = if !show_details {
+            body.height
+        } else if count == 0 {
+            2
+        } else {
+            count as u16 * (TILE_HEIGHT + 1)
+        };
+        let [nav, _, rest] = Layout::vertical([
+            Constraint::Length(height),
             Constraint::Length(1),
             Constraint::Min(0),
         ])
-        .split(sections[1]);
-        navigation(frame, columns[0], app);
-        details(frame, columns[2], app);
-    } else if app.focus == Focus::Navigation {
-        navigation(frame, sections[1], app);
-    } else {
-        details(frame, sections[1], app);
+        .areas(body);
+        navigation(frame, nav, app, &rows, columns, count);
+        detail = rest;
     }
-    footer(frame, sections[2], app);
+    if show_details {
+        details(frame, detail, app, rows.get(app.nav_selected));
+    }
+    footer(frame, bottom, app);
+    let area = screen;
     if let Some(dialog) = &app.dialog {
         app.geometry.modal = match dialog {
             Dialog::Form { form, .. } => form.render(frame, area),
@@ -128,359 +148,391 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
-fn header(frame: &mut Frame, area: Rect, app: &mut App) {
-    let top = Rect::new(area.x, area.y, area.width, 1);
-    let lower = Rect::new(area.x, area.y + 1, area.width, 1);
-    let columns = Layout::horizontal([
-        Constraint::Length(9),
-        Constraint::Length(14),
-        Constraint::Length(13),
-        Constraint::Length(12),
-        Constraint::Min(0),
-    ])
-    .split(top);
-    frame.render_widget(
-        Paragraph::new(Line::styled(" benche", primary())),
-        columns[0],
-    );
-    for (index, (page, label)) in [
-        (Page::Workspaces, "1 Workspaces"),
-        (Page::Templates, "2 Templates"),
-        (Page::Settings, "3 Settings"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let area = columns[index + 1];
-        app.geometry.pages[index] = (page, area);
-        let style = if app.page == page {
-            accent().add_modifier(Modifier::UNDERLINED)
-        } else {
-            dim()
-        };
-        frame.render_widget(Paragraph::new(Line::styled(label, style)), area);
-    }
-    if columns[4].width > 0 {
-        let total = app
-            .snapshot
-            .workspaces
-            .iter()
-            .fold(0u64, |sum, info| sum.saturating_add(info.stored_size));
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                clip(
-                    &format!("Stored {}", output::size(total)),
-                    columns[4].width as usize,
-                ),
-                dim(),
-            ))
-            .right_aligned(),
-            columns[4],
-        );
-    }
-    let count = app.snapshot.workspaces.len();
-    let open = app
-        .snapshot
-        .workspaces
-        .iter()
-        .filter(|info| info.state == "open")
-        .count();
-    let text = if app.searching || !app.search.is_empty() {
-        Line::from(vec![
-            Span::styled(" / ", accent()),
-            Span::raw(output::safe(&app.search)),
-            Span::styled(if app.searching { "▏" } else { "" }, accent()),
-            Span::styled("  Esc clear", dim()),
-        ])
+fn tab_style(active: bool) -> Style {
+    if active {
+        accent().add_modifier(Modifier::UNDERLINED)
     } else {
-        Line::from(vec![
-            Span::styled(format!(" {open} open"), color(SUCCESS)),
-            Span::styled(
-                format!("  ·  {} saved  ·  ", count.saturating_sub(open)),
-                dim(),
-            ),
-            Span::raw(format!(
-                "Working directory {}",
-                output::safe(&output::location(&app.target))
-            )),
-        ])
-    };
-    frame.render_widget(Paragraph::new(text), lower);
+        dim()
+    }
 }
 
-fn navigation(frame: &mut Frame, area: Rect, app: &mut App) {
-    let rows = app.rows();
-    app.nav_selected = app.nav_selected.min(rows.len().saturating_sub(1));
-    let title = match app.page {
-        Page::Workspaces => format!(
-            " Workspaces  ·  {}{} ",
-            app.filter.label(),
-            if app.flat { " / Flat" } else { "" }
-        ),
-        Page::Templates => " Templates ".into(),
-        Page::Settings => " Settings ".into(),
+fn header(frame: &mut Frame, area: Rect, app: &mut App) {
+    let small = area.width < 44;
+    let mut x = area.x;
+    if !small {
+        frame.render_widget(Paragraph::new(Line::styled("benche", primary())), area);
+        x += 10;
+    }
+    let labels = if area.width < 33 {
+        ["1 Work", "2 Tpl", "3 Set"]
+    } else {
+        ["Workspaces", "Templates", "Settings"]
     };
-    let block = panel(
-        Line::styled(title, primary()),
-        app.focus == Focus::Navigation,
-    );
-    let inner = block.inner(area);
-    app.geometry.nav = inner;
-    let capacity = usize::from(inner.height);
-    if app.nav_selected < app.nav_scroll {
-        app.nav_scroll = app.nav_selected;
+    for (page, label) in [Page::Workspaces, Page::Templates, Page::Settings]
+        .into_iter()
+        .zip(labels)
+    {
+        let rect = Rect::new(x, area.y, label.len() as u16, 1);
+        app.geometry.pages.push((page, rect));
+        frame.render_widget(
+            Paragraph::new(Line::styled(label, tab_style(app.page == page))),
+            rect,
+        );
+        x = rect.right() + if small { 2 } else { 3 };
     }
-    if capacity > 0 && app.nav_selected >= app.nav_scroll + capacity {
-        app.nav_scroll = app.nav_selected + 1 - capacity;
-    }
+}
+
+fn navigation(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    rows: &[NavRow],
+    columns: usize,
+    count: usize,
+) {
+    app.geometry.nav = area;
+    let row = app.nav_selected / columns;
     app.nav_scroll = app
         .nav_scroll
-        .min(rows.len().saturating_sub(capacity.max(1)));
-    let mut lines = Vec::new();
-    for (index, row) in rows.iter().enumerate().skip(app.nav_scroll).take(capacity) {
-        lines.push(nav_line(
-            app,
-            row,
-            index == app.nav_selected,
-            usize::from(inner.width),
-        ));
-    }
-    if lines.is_empty() {
-        lines.push(Line::styled(
-            if app.search.is_empty() && app.page == Page::Workspaces {
-                " No workspaces. Press n or g to create one."
-            } else {
-                " No matching entries."
-            },
-            dim(),
-        ));
-    }
-    frame.render_widget(Paragraph::new(lines).block(block), area);
-}
-
-fn nav_line(app: &App, row: &NavRow, selected: bool, width: usize) -> Line<'static> {
-    let indicator = if selected { "›" } else { " " };
-    let mark = if row.marked { "✓ " } else { "  " };
-    let mark_style = if row.marked { color(SUCCESS) } else { dim() };
-    let marker = match row.kind {
-        RowKind::Group => {
-            if app.expanded.contains(row.key.trim_end_matches('/')) {
-                "▾ "
-            } else {
-                "▸ "
+        .min(row)
+        .max((row + 1).saturating_sub(count))
+        .min(rows.len().div_ceil(columns).saturating_sub(count));
+    let start = app.nav_scroll * columns;
+    let end = (start + columns * count).min(rows.len());
+    let pos = if end < rows.len() || start > 0 {
+        format!("{}–{end} of {} tiles", start + 1, rows.len())
+    } else {
+        String::new()
+    };
+    let [title, position] = Layout::horizontal([
+        Constraint::Min(0),
+        Constraint::Length(pos.chars().count() as u16),
+    ])
+    .areas(Rect { height: 1, ..area });
+    let label = if app.searching || !app.search.is_empty() {
+        Line::from(vec![
+            Span::styled("/ ", accent()),
+            Span::raw(output::safe(&app.search)),
+            Span::styled(if app.searching { "▏" } else { "" }, accent()),
+            Span::styled("   Esc clear", dim()),
+        ])
+    } else if app.grouped()
+        && let Some(scope) = &app.scope
+    {
+        app.geometry.back = title;
+        Line::from(vec![
+            Span::styled("‹  ", accent()),
+            Span::styled(output::safe(&scope.replace(':', " / ")), primary()),
+            Span::styled("   Backspace to return", dim()),
+        ])
+    } else {
+        match app.page {
+            Page::Workspaces if app.snapshot.workspaces.is_empty() => {
+                Line::styled("Start a project", primary())
             }
+            Page::Workspaces => {
+                let open = app
+                    .snapshot
+                    .workspaces
+                    .iter()
+                    .filter(|w| w.state == "open")
+                    .count();
+                let filter = if app.filter == super::Filter::All {
+                    String::new()
+                } else {
+                    format!("    Filter  {}", app.filter.label())
+                };
+                Line::from(vec![
+                    Span::styled(
+                        if app.snapshot.workspaces.len() == 1 {
+                            "1 workspace".to_owned()
+                        } else {
+                            format!("{} workspaces", app.snapshot.workspaces.len())
+                        },
+                        primary(),
+                    ),
+                    Span::styled(
+                        format!("   {open} open"),
+                        if open > 0 { color(SUCCESS) } else { dim() },
+                    ),
+                    Span::styled(filter, accent()),
+                    Span::styled(if app.flat { "    Flat" } else { "" }, dim()),
+                ])
+            }
+            Page::Templates => Line::styled("Starters and saved templates", primary()),
+            Page::Settings => Line::styled("Preferences and maintenance", primary()),
         }
-        RowKind::Workspace if row.state == "open" => "● ",
-        RowKind::Workspace if row.state == "closed" => "○ ",
-        RowKind::Workspace => "◐ ",
-        RowKind::Builtin => "◇ ",
-        RowKind::Template => "▪ ",
-        RowKind::Setting => "  ",
     };
-    let marker_style = match row.kind {
-        RowKind::Workspace if row.state == "open" => color(SUCCESS),
-        RowKind::Workspace if row.state != "closed" => accent(),
-        RowKind::Group | RowKind::Builtin => color(PRIMARY),
-        _ => dim(),
-    };
-    let detail = match row.kind {
-        RowKind::Workspace | RowKind::Group | RowKind::Template => output::size(row.bytes),
-        RowKind::Builtin => "Built-in".into(),
-        RowKind::Setting => String::new(),
-    };
-    let indent = row.depth.saturating_mul(2).min(width.saturating_sub(12));
-    let detail_width = if width > 26 {
-        detail.chars().count() + 1
-    } else {
-        0
-    };
-    let name_width = width.saturating_sub(6 + indent + detail_width);
-    let name = clip(&output::safe(&row.label), name_width);
-    let fill = name_width.saturating_sub(name.chars().count());
-    let name_style = if selected {
-        accent()
-    } else if matches!(row.kind, RowKind::Group | RowKind::Builtin) {
-        primary()
-    } else {
-        Style::default()
-    };
-    let mut spans = vec![
-        Span::styled(format!("{indicator} "), accent()),
-        Span::styled(mark, mark_style),
-        Span::raw(padding(indent)),
-        Span::styled(marker, marker_style),
-        Span::styled(name, name_style),
-    ];
-    if detail_width > 0 {
-        spans.push(Span::raw(padding(fill)));
-        spans.push(Span::styled(format!(" {detail}"), dim()));
-    }
-    Line::from(spans)
-}
-
-fn details(frame: &mut Frame, area: Rect, app: &mut App) {
-    let row = app.selected_row();
-    let title = row.as_ref().map_or(" Details ".into(), |row| {
-        format!(" {} ", output::safe(&row.key))
-    });
-    let block = panel(Line::styled(title, primary()), app.focus == Focus::Details);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
+    frame.render_widget(Paragraph::new(label), title);
+    frame.render_widget(
+        Paragraph::new(Line::styled(pos, dim())).right_aligned(),
+        position,
+    );
+    if rows.is_empty() {
+        let msg = if app.page == Page::Workspaces && app.snapshot.workspaces.is_empty() {
+            "No workspaces yet. Press n to create one."
+        } else {
+            "No matches. Clear the search or change the filter."
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(msg, dim())),
+            Rect::new(area.x, area.y + 1, area.width, 1),
+        );
         return;
     }
-    match row.as_ref().map(|row| row.kind) {
-        Some(RowKind::Workspace) => workspace_details(frame, inner, app),
-        Some(RowKind::Group) => {
-            let row = row.unwrap();
+    let widths = Layout::horizontal(vec![Constraint::Fill(1); columns])
+        .spacing(GAP)
+        .split(area);
+    for (i, row) in rows.iter().enumerate().take(end).skip(start) {
+        let column = widths[i % columns];
+        let y = area.y + 1 + ((i - start) / columns) as u16 * (TILE_HEIGHT + 1);
+        let rect = Rect::new(
+            column.x,
+            y,
+            column.width,
+            TILE_HEIGHT.min(area.bottom().saturating_sub(y)),
+        );
+        app.geometry.tiles.push((i, rect));
+        tile(frame, rect, row, app, i == app.nav_selected);
+    }
+}
+
+fn tile(frame: &mut Frame, area: Rect, row: &NavRow, app: &App, selected: bool) {
+    let focused = selected && app.focus == Focus::Navigation;
+    let block = panel("", focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let marker = if row.marked {
+        "✓ "
+    } else if selected {
+        "› "
+    } else {
+        "  "
+    };
+    let title = Line::from(vec![
+        Span::styled(marker, if row.marked { color(SUCCESS) } else { accent() }),
+        Span::styled(
+            clip(
+                &output::safe(&row.label),
+                inner.width.saturating_sub(2) as usize,
+            ),
+            if selected { accent() } else { primary() },
+        ),
+    ]);
+    let caption = match row.kind {
+        RowKind::Start(action) => Line::from(vec![
+            Span::styled(format!("  {}  ", action.shortcut()), accent()),
+            Span::styled(
+                match action {
+                    Action::Create => "New workspace",
+                    Action::Scaffold => "Language tools",
+                    _ => "From directory",
+                },
+                dim(),
+            ),
+        ]),
+        RowKind::Workspace => {
+            let (state, rgb) = output::status_name(&row.state);
+            let current = app
+                .workspace(&row.key)
+                .is_some_and(|w| w.path.as_ref() == Some(&app.target));
+            let suffix = if current {
+                "current".to_owned()
+            } else {
+                output::size(row.bytes)
+            };
+            Line::from(vec![
+                Span::styled(format!("  {state}"), rgb.map_or_else(dim, color)),
+                Span::styled(format!("  ·  {suffix}"), dim()),
+            ])
+        }
+        RowKind::Group => {
+            let count = app.group_names(row.key.trim_end_matches('/')).len();
+            Line::styled(
+                format!(
+                    "  {count} {}  ·  {}",
+                    if count == 1 { "space" } else { "spaces" },
+                    output::size(row.bytes)
+                ),
+                dim(),
+            )
+        }
+        RowKind::Builtin => Line::styled("  Built-in starter", dim()),
+        RowKind::Template => {
+            Line::styled(format!("  Saved  ·  {}", output::size(row.bytes)), dim())
+        }
+        RowKind::Setting => Line::styled(
+            match row.key.as_str() {
+                "target" => "  Change directory",
+                "storage" => "  Move store",
+                "recover" => "  Resume operations",
+                _ => "  Prepare tools",
+            },
+            dim(),
+        ),
+    };
+    frame.render_widget(Paragraph::new(vec![title, caption]), inner);
+}
+
+fn details(frame: &mut Frame, area: Rect, app: &mut App, row: Option<&NavRow>) {
+    let Some(row) = row else {
+        return;
+    };
+    let [heading, _, content] = Layout::vertical([
+        Constraint::Length(if area.width < 52 && row.kind == RowKind::Workspace {
+            2
+        } else {
+            1
+        }),
+        Constraint::Length(u16::from(area.height >= 8)),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    app.geometry.content = content;
+    let mut name_area = Rect {
+        height: 1,
+        ..heading
+    };
+    if row.kind == RowKind::Workspace {
+        let gap = if heading.width < 26 { 2 } else { 3 };
+        let width = 20 + 2 * gap;
+        let mut x = if heading.height == 2 {
+            heading.x
+        } else {
+            heading.right().saturating_sub(width)
+        };
+        if heading.height == 1 {
+            name_area.width = x.saturating_sub(heading.x + 2);
+        }
+        for tab in DetailTab::ALL {
+            let rect = Rect::new(x, heading.bottom() - 1, tab.name().len() as u16, 1);
+            app.geometry.tabs.push((tab, rect));
+            frame.render_widget(
+                Paragraph::new(Line::styled(tab.name(), tab_style(app.tab == tab))),
+                rect,
+            );
+            x = rect.right() + gap;
+        }
+    }
+    let name = if matches!(
+        row.kind,
+        RowKind::Setting | RowKind::Builtin | RowKind::Start(_)
+    ) {
+        &row.label
+    } else {
+        &row.key
+    };
+    let marker = if app.focus == Focus::Details {
+        "› "
+    } else {
+        ""
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            clip(
+                &format!("{marker}{}", output::safe(name)),
+                name_area.width as usize,
+            ),
+            primary(),
+        )),
+        name_area,
+    );
+    match row.kind {
+        RowKind::Start(action) => {
+            let message = match action {
+                Action::Create => {
+                    "Start empty or use a saved template. Benche leaves existing files in place if the directory is already populated."
+                }
+                Action::Scaffold => {
+                    "Choose a language, runtime and tools. Benche sets up the project with empty source files."
+                }
+                _ => "Save a local directory as a template to reuse its files and settings.",
+            };
+            app.detail_scroll = paragraph(
+                frame,
+                content,
+                vec![
+                    Line::from(message),
+                    Line::default(),
+                    property("Directory", &output::location(&app.target)),
+                    Line::styled("Press Enter to begin.", dim()),
+                ],
+                app.detail_scroll,
+            );
+        }
+        RowKind::Workspace => match app.tab {
+            DetailTab::Overview => overview(frame, content, app),
+            DetailTab::Files => file_details(frame, content, app),
+            DetailTab::Git => git_log(frame, content, app),
+        },
+        RowKind::Group => {
             let names = app.group_names(row.key.trim_end_matches('/'));
             let open = names
                 .iter()
                 .filter(|name| app.workspace(name).is_some_and(|info| info.state == "open"))
                 .count();
             let lines = vec![
-                Line::styled(" Namespace", primary()),
-                Line::default(),
                 property("Workspaces", &names.len().to_string()),
                 property("Open", &open.to_string()),
                 property("Stored delta", &output::size(row.bytes)),
                 Line::default(),
                 Line::styled(
-                    " Space selects all descendants. Enter expands the group.",
+                    "Enter opens this group. Space selects all its workspaces.",
                     dim(),
                 ),
             ];
-            paragraph(frame, inner, lines, app.detail_scroll);
+            app.detail_scroll = paragraph(frame, content, lines, app.detail_scroll);
         }
-        Some(RowKind::Builtin | RowKind::Template) => template_details(frame, inner, app),
-        Some(RowKind::Setting) => settings_details(frame, inner, app),
-        _ => {
-            let lines = vec![
-                Line::styled(" Start a project", primary()),
-                Line::default(),
-                Line::from(" n  Create a workspace"),
-                Line::from(" g  Scaffold a project"),
-                Line::from(" a  Import a reusable template"),
-                Line::default(),
-                Line::styled(" Ctrl+P opens the action palette.", dim()),
-            ];
-            paragraph(frame, inner, lines, 0);
-        }
+        RowKind::Builtin | RowKind::Template => template_details(frame, content, app),
+        RowKind::Setting => settings_details(frame, content, app),
     }
 }
 
 fn property(label: &str, value: &str) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!(" {label:17}"), dim()),
+        Span::styled(format!("{label:18}"), dim()),
         Span::raw(output::safe(value)),
     ])
 }
 
-fn paragraph(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: u16) {
-    let max_scroll = (lines.len() as u16).saturating_sub(area.height);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll.min(max_scroll), 0)),
-        area,
-    );
+fn paragraph(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>, scroll: u16) -> u16 {
+    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max_scroll = paragraph
+        .line_count(area.width)
+        .saturating_sub(area.height as usize);
+    let scroll = scroll.min(max_scroll.min(u16::MAX as usize) as u16);
+    frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    scroll
 }
 
-fn workspace_details(frame: &mut Frame, area: Rect, app: &mut App) {
-    let parts = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
-    let tabs = Layout::horizontal([Constraint::Percentage(25); 4]).split(parts[0]);
-    for (index, tab) in DetailTab::ALL.into_iter().enumerate() {
-        app.geometry.tabs[index] = (tab, tabs[index]);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                tab.name(),
-                if app.tab == tab {
-                    accent().add_modifier(Modifier::UNDERLINED)
-                } else {
-                    dim()
-                },
-            ))
-            .centered(),
-            tabs[index],
-        );
-    }
-    match app.tab {
-        DetailTab::Files => file_details(frame, parts[1], app),
-        _ => {
-            let Some(info) = app.selected_workspace() else {
-                return;
-            };
-            let loaded = app
-                .details
-                .as_ref()
-                .filter(|details| details.info.name == info.name);
-            let info = loaded.map_or(info, |details| &details.info);
-            let lines = match app.tab {
-                DetailTab::Overview => overview(app, info),
-                DetailTab::Config => configuration(info),
-                DetailTab::History => {
-                    if let Some(details) = loaded {
-                        if details.history.is_empty() {
-                            vec![Line::styled(" No history yet", dim())]
-                        } else {
-                            details
-                                .history
-                                .iter()
-                                .rev()
-                                .flat_map(|event| {
-                                    let time = chrono::DateTime::<chrono::Utc>::from_timestamp(
-                                        event.timestamp as i64,
-                                        0,
-                                    )
-                                    .map_or_else(
-                                        || event.timestamp.to_string(),
-                                        |time| time.format("%Y-%m-%d %H:%M").to_string(),
-                                    );
-                                    [
-                                        Line::from(vec![
-                                            Span::styled(format!(" {time}  "), dim()),
-                                            Span::styled(output::safe(&event.event), primary()),
-                                        ]),
-                                        Line::styled(
-                                            format!("   {}", output::safe(&event.detail)),
-                                            dim(),
-                                        ),
-                                    ]
-                                })
-                                .collect()
-                        }
-                    } else {
-                        detail_loading(app)
-                    }
-                }
-                DetailTab::Files => unreachable!(),
-            };
-            paragraph(frame, parts[1], lines, app.detail_scroll);
-        }
-    }
-}
-
-fn overview(app: &App, info: &InstanceInfo) -> Vec<Line<'static>> {
+fn overview(frame: &mut Frame, area: Rect, app: &mut App) {
+    let Some(info) = app.selected_workspace() else {
+        return;
+    };
     let (status, rgb) = output::status_name(&info.state);
-    let mut lines = vec![
-        Line::default(),
+    let mut project = vec![
         Line::from(vec![
-            Span::styled(
-                format!(" {status} "),
-                rgb.map_or_else(dim, color).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(format!("{:18}", "State"), dim()),
+            Span::styled(status.to_owned(), rgb.map_or_else(dim, color)),
             Span::styled(
                 if info.incognito {
                     "  Disposable"
                 } else if info.path.as_ref() == Some(&app.target) {
-                    "  Current directory"
+                    "  Current"
                 } else {
                     ""
                 },
                 accent(),
             ),
         ]),
-        Line::default(),
+        property(
+            if info.path.is_some() {
+                "Location"
+            } else {
+                "Open target"
+            },
+            &output::location(info.path.as_ref().unwrap_or(&app.target)),
+        ),
         property(
             "Template",
             if info.adopted_baseline {
@@ -489,42 +541,61 @@ fn overview(app: &App, info: &InstanceInfo) -> Vec<Line<'static>> {
                 &info.template
             },
         ),
-        property(
-            "Location",
-            &info
-                .path
-                .as_ref()
-                .map_or_else(|| "-".into(), |path| output::location(path)),
-        ),
-        property("Logical size", &output::size(info.logical_size)),
+    ];
+    let mut secondary = configuration(info);
+    let storage = [
+        property("Saved size", &output::size(info.logical_size)),
         property("Stored delta", &output::size(info.stored_size)),
     ];
-    if let Some(spec) = &info.scaffold {
-        lines.push(property("Language", spec.language.label()));
-        lines.push(property("Framework", &spec.framework));
+    let title = if secondary.is_empty() {
+        secondary.extend(storage);
+        "Storage"
+    } else {
+        project.extend(storage);
+        "Configuration"
+    };
+    if area.width >= 74 && area.height >= 6 {
+        let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Fill(1)])
+            .spacing(GAP)
+            .areas(area);
+        let scroll = app.detail_scroll;
+        app.detail_scroll = section(frame, left, "Workspace", project, scroll)
+            .max(section(frame, right, title, secondary, scroll));
+    } else {
+        project.push(Line::default());
+        project.push(Line::styled(title, primary()));
+        project.extend(secondary);
+        app.detail_scroll = paragraph(frame, area, project, app.detail_scroll);
     }
-    lines.push(Line::default());
-    lines.push(Line::styled(
-        if info.state == "open" {
-            " c Save and close   t Capture template"
-        } else if info.state == "closed" {
-            " o Open   s Switch   r Rename   d Remove"
-        } else {
-            " R Recover interrupted operation"
-        },
-        dim(),
-    ));
-    lines
+}
+
+fn section(
+    frame: &mut Frame,
+    rect: Rect,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    scroll: u16,
+) -> u16 {
+    let rect = Rect {
+        height: rect.height.min(10),
+        ..rect
+    };
+    let block = if rect.height >= 9 {
+        panel(Line::styled(format!(" {title} "), primary()), false)
+            .padding(Padding::new(2, 2, 1, 0))
+    } else {
+        Block::default().title(Line::styled(title.to_owned(), primary()))
+    };
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    paragraph(frame, inner, lines, scroll)
 }
 
 fn configuration(info: &InstanceInfo) -> Vec<Line<'static>> {
-    let mut lines = vec![
-        Line::default(),
-        property(
-            "Package manager",
-            info.package_manager.as_deref().unwrap_or("-"),
-        ),
-    ];
+    let mut lines = Vec::new();
+    if let Some(manager) = &info.package_manager {
+        lines.push(property("Package manager", manager));
+    }
     if let Some(spec) = &info.scaffold {
         lines.push(property("Language", spec.language.label()));
         lines.push(property("Framework", &spec.framework));
@@ -543,95 +614,126 @@ fn configuration(info: &InstanceInfo) -> Vec<Line<'static>> {
             lines.push(property("Build tool", &spec.build_tool));
         }
     }
-    lines.push(Line::default());
-    lines.push(Line::styled(" Inclusions", primary()));
-    if info.inclusions.is_empty() {
-        lines.push(Line::styled("   All files", dim()));
-    } else {
-        lines.extend(
-            info.inclusions
-                .iter()
-                .map(|path| Line::raw(format!("   {}", output::safe(path)))),
-        );
-    }
-    lines.push(Line::default());
-    lines.push(Line::styled(" Exclusions", primary()));
-    if info.exclusions.is_empty() {
-        lines.push(Line::styled("   None", dim()));
-    } else {
-        lines.extend(
-            info.exclusions
-                .iter()
-                .map(|path| Line::raw(format!("   {}", output::safe(path)))),
-        );
-    }
     lines
 }
 
-fn detail_loading(app: &App) -> Vec<Line<'static>> {
-    if let Some((name, message)) = &app.detail_error
-        && app
-            .selected_workspace()
-            .is_some_and(|info| &info.name == name)
+fn git_log(frame: &mut Frame, area: Rect, app: &mut App) {
+    let entries = match &app.git_log {
+        Some(Ok(Some(entries))) if !entries.is_empty() => entries,
+        result => {
+            let message = match result {
+                None => Line::styled("Reading Git log…", dim()),
+                Some(Ok(None)) => Line::styled("No Git repository in this workspace.", dim()),
+                Some(Ok(Some(_))) => Line::styled("No commits yet.", dim()),
+                Some(Err(err)) => Line::styled(output::safe(&format!("{err:#}")), color(FAILURE)),
+            };
+            paragraph(frame, area, vec![message], 0);
+            return;
+        }
+    };
+    let wide = area.width >= 70;
+    let height = if wide { 1 } else { 2 };
+    let capacity = (area.height as usize / height).max(1);
+    app.detail_scroll = app
+        .detail_scroll
+        .min(entries.len().saturating_sub(capacity) as u16);
+    let mut lines = Vec::new();
+    for entry in entries
+        .iter()
+        .skip(app.detail_scroll as usize)
+        .take(capacity)
     {
-        vec![
-            Line::styled(output::safe(message), color(FAILURE)),
-            Line::styled(" F5 to retry", dim()),
-        ]
-    } else {
-        vec![Line::styled(" Reading workspace…", dim())]
+        let hash = Span::styled(format!("{:9} ", output::safe(&entry.hash)), accent());
+        let date = Span::styled(output::safe(&entry.date), dim());
+        let author = output::safe(&entry.author);
+        let subject = output::safe(&entry.subject);
+        if wide {
+            let width = area.width as usize - 42;
+            lines.push(Line::from(vec![
+                hash,
+                Span::raw(format!("{:width$}  ", clip(&subject, width))),
+                Span::styled(format!("{:18}  ", clip(&author, 18)), dim()),
+                date,
+            ]));
+        } else {
+            lines.push(Line::from(vec![
+                hash,
+                Span::raw(clip(&subject, area.width.saturating_sub(10) as usize)),
+            ]));
+            lines.push(Line::from(vec![
+                date,
+                Span::styled(format!("  {author}"), dim()),
+            ]));
+        }
     }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn file_details(frame: &mut Frame, area: Rect, app: &mut App) {
-    let parts = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(area);
-    app.geometry.file_area = parts[0];
-    let capacity = parts[0].height as usize;
-    let total = app.files().len();
-    app.file_selected = app.file_selected.min(total.saturating_sub(1));
-    if app.file_selected < app.file_scroll {
-        app.file_scroll = app.file_selected;
-    }
-    if capacity > 0 && app.file_selected >= app.file_scroll + capacity {
-        app.file_scroll = app.file_selected + 1 - capacity;
-    }
-    app.file_scroll = app.file_scroll.min(total.saturating_sub(capacity.max(1)));
-    let mut lines: Vec<_> = app
-        .files()
+    let [tree, legend] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    app.geometry.file_area = tree;
+    let capacity = tree.height as usize;
+    let files = app.files();
+    let total = files.len();
+    let selected = app.file_selected.min(total.saturating_sub(1));
+    let scroll = app
+        .file_scroll
+        .min(selected)
+        .max((selected + 1).saturating_sub(capacity))
+        .min(total.saturating_sub(capacity));
+    let mut lines: Vec<_> = files
         .iter()
         .enumerate()
-        .skip(app.file_scroll)
+        .skip(scroll)
         .take(capacity)
         .map(|(index, (file, depth, branch))| {
-            file_line(app, file, *depth, *branch, index == app.file_selected)
+            file_line(
+                app,
+                file,
+                *depth,
+                *branch,
+                index == selected,
+                tree.width as usize,
+            )
         })
         .collect();
+    app.file_scroll = scroll;
+    app.file_selected = selected;
     if lines.is_empty() {
-        lines = if app.details.is_none() {
-            detail_loading(app)
-        } else {
-            vec![Line::styled(" No matching files", dim())]
-        };
+        lines.push(match &app.snapshot_files {
+            None => Line::styled("Reading files…", dim()),
+            Some(Err(err)) => Line::styled(output::safe(&format!("{err:#}")), color(FAILURE)),
+            Some(Ok(files)) if files.children("").is_empty() => {
+                Line::styled("This workspace is empty.", dim())
+            }
+            _ => Line::styled(
+                "All files are hidden. Press x to show excluded files.",
+                dim(),
+            ),
+        });
     }
-    frame.render_widget(Paragraph::new(lines), parts[0]);
+    frame.render_widget(Paragraph::new(lines), tree);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" Enter ", accent()),
-            Span::raw("Expand  "),
-            Span::styled("x ", accent()),
-            Span::raw(if app.hide_excluded {
-                "Show excluded  "
-            } else {
-                "Hide excluded  "
-            }),
-            Span::styled("z ", accent()),
-            Span::raw(if app.changed_only {
-                "All files"
-            } else {
-                "Changes only"
-            }),
+            Span::styled("✓ ", color(SUCCESS)),
+            Span::styled("Included", dim()),
+            Span::styled("   × ", color(FAILURE)),
+            Span::styled("Excluded", dim()),
+            Span::styled(if area.width < 32 { "" } else { "    x " }, accent()),
+            Span::styled(
+                if area.width < 32 {
+                    ""
+                } else if area.width < 43 {
+                    if app.hide_excluded { "Show" } else { "Hide" }
+                } else if app.hide_excluded {
+                    "Show excluded"
+                } else {
+                    "Hide excluded"
+                },
+                dim(),
+            ),
         ])),
-        parts[1],
+        legend,
     );
 }
 
@@ -641,64 +743,66 @@ fn file_line(
     depth: usize,
     branch: bool,
     selected: bool,
+    width: usize,
 ) -> Line<'static> {
-    let (symbol, style) = match file.state.as_str() {
-        "added" => ("+", color(SUCCESS)),
-        "modified" => ("~", color(ACCENT)),
-        "deleted" => ("−", color(FAILURE)),
-        "excluded" => ("×", dim()),
-        _ => ("·", dim()),
-    };
-    let arrow = if branch {
-        if app.expanded_files.contains(&file.path) {
-            "▾ "
-        } else {
-            "▸ "
-        }
+    let excluded = file.state == "excluded";
+    let policy = if excluded {
+        Span::styled("× ", color(FAILURE))
     } else {
+        Span::styled("✓ ", color(SUCCESS))
+    };
+    let arrow = if !branch {
         "  "
+    } else if app.expanded_files.contains(&file.path) {
+        "▾ "
+    } else {
+        "▸ "
     };
     let mut name = output::safe(file.path.rsplit('/').next().unwrap_or(&file.path));
     if file.kind == "directory" {
         name.push('/');
     }
-    let style_name = if selected {
+    if let Some(target) = &file.target {
+        name.push_str(&format!(" → {}", output::safe(target)));
+    }
+    let style = if selected {
         accent()
+    } else if excluded {
+        dim()
     } else if file.kind == "directory" {
         primary()
-    } else if file.state == "excluded" {
-        dim()
     } else {
         Style::default()
     };
-    let mut spans = vec![
-        Span::styled(if selected { "› " } else { "  " }, accent()),
-        Span::raw(padding(depth.saturating_mul(2).min(100))),
-        Span::styled(format!("{symbol} "), style),
+    let indent = (depth * 2).min(width.saturating_sub(20));
+    let suffix = file.size.map(output::size).unwrap_or_default();
+    let room = width.saturating_sub(indent + 6 + suffix.len());
+    let name = clip(&name, room.saturating_sub(1));
+    Line::from(vec![
+        Span::styled(
+            if selected && app.focus == Focus::Details {
+                "› "
+            } else {
+                "  "
+            },
+            accent(),
+        ),
+        Span::raw(padding(indent)),
         Span::styled(arrow, dim()),
-        Span::styled(name, style_name),
-    ];
-    if let Some(size) = file.size {
-        spans.push(Span::styled(format!("  {}", output::size(size)), dim()));
-    }
-    if let Some(target) = &file.target {
-        spans.push(Span::styled(format!(" → {}", output::safe(target)), dim()));
-    }
-    Line::from(spans)
+        policy,
+        Span::styled(format!("{name:room$}"), style),
+        Span::styled(suffix, dim()),
+    ])
 }
 
-fn template_details(frame: &mut Frame, area: Rect, app: &App) {
+fn template_details(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(row) = app.selected_row() else {
         return;
     };
-    let mut lines = vec![Line::default()];
+    let mut lines = Vec::new();
     if row.kind == RowKind::Builtin {
         if let Some(language) = benche::Language::from_name(&row.key) {
             let spec = benche::ScaffoldSpec::new(language);
-            lines.push(Line::styled(
-                format!(" {} starter", language.label()),
-                primary(),
-            ));
             lines.push(property("Default", "vanilla"));
             lines.push(property("Frameworks", &spec.frameworks().join(", ")));
             if !spec.build_tools().is_empty() {
@@ -709,7 +813,7 @@ fn template_details(frame: &mut Frame, area: Rect, app: &App) {
             }
             lines.push(Line::default());
             lines.push(Line::styled(
-                " n Create with defaults   g Configure scaffold",
+                "n Create with defaults   g Configure scaffold",
                 dim(),
             ));
         }
@@ -748,26 +852,26 @@ fn template_details(frame: &mut Frame, area: Rect, app: &App) {
         ));
         lines.push(Line::default());
         lines.push(Line::styled(
-            " n Create workspace   a Import   t Capture   d Remove",
+            "n Create workspace   a Import   t Capture   d Remove",
             dim(),
         ));
     }
-    paragraph(frame, area, lines, app.detail_scroll);
+    app.detail_scroll = paragraph(frame, area, lines, app.detail_scroll);
 }
 
-fn settings_details(frame: &mut Frame, area: Rect, app: &App) {
-    let mut lines = vec![Line::default()];
+fn settings_details(frame: &mut Frame, area: Rect, app: &mut App) {
+    let mut lines = Vec::new();
     let key = app.selected_row().map(|row| row.key).unwrap_or_default();
     match key.as_str() {
         "target" => {
             lines.extend([
-                property("Working directory", &output::location(&app.target)),
+                property("Location", &output::location(&app.target)),
                 property(
                     "Active workspace",
                     app.active().map_or("-", |info| &info.name),
                 ),
                 Line::default(),
-                Line::styled(" Enter or p changes the default target directory.", dim()),
+                Line::styled("Enter or p changes the default target directory.", dim()),
             ]);
         }
         "storage" => {
@@ -783,7 +887,7 @@ fn settings_details(frame: &mut Frame, area: Rect, app: &App) {
                 property("Workspaces", &app.snapshot.workspaces.len().to_string()),
                 property("Templates", &app.snapshot.templates.len().to_string()),
                 Line::default(),
-                Line::styled(" Enter or m moves the verified store.", dim()),
+                Line::styled("Enter or m moves the verified store.", dim()),
             ]);
         }
         "recover" => {
@@ -796,7 +900,7 @@ fn settings_details(frame: &mut Frame, area: Rect, app: &App) {
             lines.extend([
                 property("Pending operations", &pending.to_string()),
                 Line::default(),
-                Line::styled(" Enter or R resumes interrupted operations.", dim()),
+                Line::styled("Enter or R resumes interrupted operations.", dim()),
             ]);
         }
         _ => {
@@ -806,86 +910,97 @@ fn settings_details(frame: &mut Frame, area: Rect, app: &App) {
                     app.active().map_or("-", |info| &info.name),
                 ),
                 Line::default(),
-                Line::styled(" Enter or u recreates the development environment.", dim()),
+                Line::styled("Enter or u recreates the development environment.", dim()),
             ]);
         }
     }
-    paragraph(frame, area, lines, app.detail_scroll);
+    app.detail_scroll = paragraph(frame, area, lines, app.detail_scroll);
 }
 
 fn footer(frame: &mut Frame, area: Rect, app: &App) {
-    let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area);
-    let status = if let Some((_, label, _)) = &app.worker {
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][app.tick % 10];
-        Line::styled(format!(" {spinner} {label}…"), accent())
-    } else {
-        let marks = match app.page {
-            Page::Workspaces => app.marked.len(),
-            Page::Templates => app.marked_templates.len(),
-            _ => 0,
-        };
-        Line::from(vec![
-            Span::styled(
-                format!(" {}", output::safe(&app.status)),
-                if app.failure {
-                    color(FAILURE)
-                } else if app.status == "Ready" {
-                    dim()
-                } else {
-                    color(SUCCESS)
-                },
-            ),
-            Span::styled(
-                if marks > 0 {
-                    format!("  ·  {marks} selected")
-                } else {
-                    String::new()
-                },
-                accent(),
-            ),
-        ])
+    let [message, tips] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    let marks = match app.page {
+        Page::Workspaces => app.marked.len(),
+        Page::Templates => app.marked_templates.len(),
+        Page::Settings => 0,
     };
-    frame.render_widget(Paragraph::new(status), rows[0]);
-    let hints = match app.page {
-        Page::Workspaces => [
-            ("n", "New"),
-            ("g", "Scaffold"),
-            ("o", "Open"),
-            ("s", "Switch"),
-            ("c", "Close"),
-            ("/", "Search"),
-        ]
-        .as_slice(),
-        Page::Templates => [
-            ("a", "Import"),
-            ("t", "Capture"),
-            ("n", "Create"),
-            ("d", "Remove"),
-            ("/", "Search"),
-        ]
-        .as_slice(),
-        Page::Settings => [
-            ("p", "Directory"),
-            ("m", "Storage"),
-            ("R", "Recover"),
-            ("u", "Setup"),
-        ]
-        .as_slice(),
+    let status = if let Some((_, label)) = &app.worker {
+        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"][app.tick % 10];
+        Line::styled(format!("{spinner} {label}…"), accent())
+    } else if app.failure {
+        Line::styled(output::safe(&app.status), color(FAILURE))
+    } else if marks > 0 {
+        Line::styled(
+            format!("{marks} selected    Esc clears selection"),
+            accent(),
+        )
+    } else if app.status != "Ready" {
+        Line::styled(output::safe(&app.status), color(SUCCESS))
+    } else if let Some(info) = app.selected_workspace() {
+        let actions = match info.state.as_str() {
+            _ if app.focus == Focus::Details && app.tab == DetailTab::Files => {
+                "Enter  Expand or collapse"
+            }
+            _ if app.focus == Focus::Details && app.tab == DetailTab::Git => {
+                "↑↓  Scroll    F5  Refresh"
+            }
+            "open" if area.width < 44 => "c  Close    t  Capture",
+            "closed" if area.width < 48 => "o  Open    s  Switch",
+            "open" => "c  Save and close    t  Capture template",
+            "closed" => "o  Open    s  Switch    r  Rename    d  Remove",
+            _ => "R  Recover interrupted operation",
+        };
+        Line::styled(clip(actions, area.width as usize), dim())
+    } else {
+        Line::default()
+    };
+    frame.render_widget(Paragraph::new(status), message);
+    let hints: &[(&str, &str)] = if app.focus == Focus::Details {
+        if app.selected_workspace().is_some() {
+            &[
+                ("Tab", "Tiles"),
+                ("←→", "Tabs"),
+                ("z", if app.zoom { "Restore" } else { "Zoom" }),
+            ]
+        } else {
+            &[("Tab", "Tiles"), ("↑↓", "Scroll")]
+        }
+    } else {
+        match app.page {
+            Page::Workspaces => &[
+                ("n", "New"),
+                ("g", "Scaffold"),
+                ("/", "Search"),
+                ("Tab", "Details"),
+            ],
+            Page::Templates => &[
+                ("a", "Import"),
+                ("t", "Capture"),
+                ("n", "Create"),
+                ("/", "Search"),
+            ],
+            Page::Settings => &[("Enter", "Choose"), ("Tab", "Details")],
+        }
     };
     let mut spans = Vec::new();
-    for (key, label) in hints {
-        spans.push(Span::styled(format!(" {key} "), accent()));
-        spans.push(Span::styled(*label, dim()));
+    let mut used = 0;
+    let gap = if area.width >= 82 { "   " } else { "  " };
+    for &(key, label) in hints
+        .iter()
+        .chain(&[("Ctrl+P", "Actions"), ("?", "Help"), ("q", "Quit")])
+    {
+        let size = key.chars().count() + label.len() + 1 + if used == 0 { 0 } else { gap.len() };
+        if used + size > area.width as usize {
+            continue;
+        }
+        if used != 0 {
+            spans.push(Span::raw(gap));
+        }
+        spans.push(Span::styled(format!("{key} "), accent()));
+        spans.push(Span::styled(label, dim()));
+        used += size;
     }
-    spans.extend([
-        Span::styled("  Ctrl+P ", accent()),
-        Span::styled("Actions", dim()),
-        Span::styled("  ? ", accent()),
-        Span::styled("Help", dim()),
-        Span::styled("  q ", accent()),
-        Span::styled("Quit", dim()),
-    ]);
-    frame.render_widget(Paragraph::new(Line::from(spans)), rows[1]);
+    frame.render_widget(Paragraph::new(Line::from(spans)), tips);
 }
 
 fn modal(
@@ -953,25 +1068,26 @@ fn help(frame: &mut Frame, area: Rect) -> Rect {
         area,
         "Keyboard shortcuts",
         vec![
-            Line::styled(" Navigation", primary()),
+            Line::styled("Navigation", primary()),
             property("1 / 2 / 3", "Workspaces / Templates / Settings"),
             property("Tab", "Focus navigation or details"),
-            property("↑↓ / j k", "Move selection"),
-            property("Enter", "Expand group, focus details or submit form"),
-            property("[ / ]", "Previous / next detail tab"),
+            property("Arrows · j k", "Move across tiles · previous or next"),
+            property("Enter", "Open group, focus details or submit form"),
+            property("Backspace", "Return to the parent group"),
+            property("[ / ] · z", "Switch tabs · zoom or restore details"),
             property("/ · Esc", "Search · clear search and selection"),
             property("f / v", "Filter state / toggle flat list"),
             property("Space", "Select workspaces or entire groups"),
             property("Ctrl+P", "Action palette"),
-            Line::styled(" Workspace actions", primary()),
+            Line::styled("Workspace actions", primary()),
             property("n / g", "Create / scaffold"),
             property("o / s / c", "Open / switch / close"),
             property("r / d", "Rename / remove"),
             property("a / t", "Import / capture template"),
-            property("i / x / z", "Files / excluded / changed only"),
+            property("i / x / l", "Files / toggle excluded / Git log"),
             property("F5 / R", "Refresh / recover"),
             property("p / m / u", "Target / storage / environment"),
-            Line::styled(" Esc closes help · q exits", dim()),
+            Line::styled("Esc closes help · q exits", dim()),
         ],
         23,
     )

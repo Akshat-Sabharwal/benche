@@ -1,13 +1,13 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Clear, Paragraph, Wrap},
 };
 
-use crate::palette::{ACCENT, PRIMARY};
+use super::view::{accent, dim, panel, primary};
 
 pub(crate) enum FieldValue {
     Text(String),
@@ -201,23 +201,49 @@ impl Form {
             self.cursor += text.chars().count();
         }
     }
+    fn note(&self) -> Paragraph<'_> {
+        Paragraph::new(self.note.as_str())
+            .wrap(Wrap { trim: true })
+            .style(dim())
+    }
+
+    // Use the same field viewport for drawing and pointer hit testing.
+    fn layout(&self, modal: Rect) -> [Rect; 5] {
+        let inner = panel("", true).inner(modal);
+        let space = u16::from(inner.height >= 7);
+        let note = self
+            .note()
+            .line_count(inner.width)
+            .min(inner.height.saturating_sub(4) as usize) as u16;
+        Layout::vertical([
+            Constraint::Length(space),
+            Constraint::Min(1),
+            Constraint::Length(space),
+            Constraint::Length(note),
+            Constraint::Length(1),
+        ])
+        .areas(inner)
+    }
+
     pub fn click(&mut self, modal: Rect, row: u16) {
-        let inner_height = modal.height.saturating_sub(2);
-        let reserved = if inner_height >= 3 { 2 } else { 0 };
-        let visible = usize::from(inner_height.saturating_sub(reserved));
-        let start = self.selected.saturating_add(1).saturating_sub(visible);
-        if row > modal.y && row < modal.y + 1 + visible as u16 {
-            let index = start + usize::from(row - modal.y - 1);
+        let [_, fields, ..] = self.layout(modal);
+        let start = self
+            .selected
+            .saturating_add(1)
+            .saturating_sub(fields.height as usize);
+        if row >= fields.y && row < fields.bottom() {
+            let index = start + usize::from(row - fields.y);
             if index < self.fields.len() {
                 self.select(index);
             }
         }
     }
     pub fn render(&self, frame: &mut Frame, area: Rect) -> Rect {
-        let width = area.width.min(70);
+        let width = area.width.min(72);
+        let note = self.note().line_count(width.saturating_sub(4));
         let height = area
             .height
-            .min((self.fields.len() as u16).saturating_add(6));
+            .min((self.fields.len() + note + 5).min(u16::MAX as usize) as u16);
         let modal = Rect::new(
             area.x + (area.width - width) / 2,
             area.y + (area.height - height) / 2,
@@ -225,17 +251,12 @@ impl Form {
             height,
         );
         frame.render_widget(Clear, modal);
-        let block = Block::default()
-            .title(format!(" {} ", self.title))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(PRIMARY.tui()));
-        let inner = block.inner(modal);
-        frame.render_widget(block, modal);
-        if inner.width == 0 || inner.height == 0 {
-            return modal;
-        }
-        let reserved = if inner.height >= 3 { 2 } else { 0 };
-        let visible = inner.height.saturating_sub(reserved) as usize;
+        frame.render_widget(
+            panel(Line::styled(format!(" {} ", self.title), primary()), true),
+            modal,
+        );
+        let [_, inner, _, note, shortcuts] = self.layout(modal);
+        let visible = inner.height as usize;
         let start = self.selected.saturating_add(1).saturating_sub(visible);
         let label_width = self
             .fields
@@ -259,7 +280,11 @@ impl Form {
                             .nth(self.cursor)
                             .map_or(display.len(), |(index, _)| index);
                         display.insert(index, '▏');
+                        let room = (inner.width as usize).saturating_sub(label_width + 5);
                         display
+                            .chars()
+                            .skip(self.cursor.saturating_sub(room))
+                            .collect()
                     }
                     FieldValue::Text(value) => crate::output::safe(value),
                     FieldValue::Choice { options, index } => {
@@ -268,14 +293,12 @@ impl Form {
                     FieldValue::Toggle(value) => if *value { "[x]" } else { "[ ]" }.to_owned(),
                 };
                 let style = if i == self.selected {
-                    Style::default()
-                        .fg(ACCENT.tui())
-                        .add_modifier(Modifier::BOLD)
+                    accent()
                 } else {
                     Style::default()
                 };
                 Line::from(vec![
-                    Span::styled(if i == self.selected { " › " } else { "   " }, style),
+                    Span::styled(if i == self.selected { "› " } else { "  " }, style),
                     Span::styled(
                         format!(
                             "{:label_width$}  ",
@@ -287,20 +310,16 @@ impl Form {
                 ])
             })
             .collect();
-        frame.render_widget(
-            Paragraph::new(lines),
-            Rect::new(inner.x, inner.y, inner.width, visible as u16),
-        );
-        if reserved > 0 {
-            frame.render_widget(
-                Paragraph::new(self.note.as_str()),
-                Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1),
-            );
-            frame.render_widget(
-                Paragraph::new(" Tab/↑↓ move   ←→ choose   Enter submit   Esc cancel"),
-                Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
-            );
-        }
+        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(self.note(), note);
+        let hints = if shortcuts.width >= 51 {
+            "Tab/↑↓ move   ←→ choose   Enter submit   Esc cancel"
+        } else if shortcuts.width >= 34 {
+            "Tab move   Enter submit   Esc back"
+        } else {
+            "Enter submit  Esc back"
+        };
+        frame.render_widget(Paragraph::new(Line::styled(hints, primary())), shortcuts);
         modal
     }
 }

@@ -17,15 +17,14 @@ Ensure `~/.local/bin` is on your PATH. The dashboard is available on the `tui` b
 
 ## Dashboard
 
-Run `benche` to open the terminal dashboard. Use `1`, `2` and `3` to switch between workspaces, templates and settings. Navigate with the arrow keys, Enter and Tab.
+Run `benche` to open the dashboard. Use `1`, `2` and `3` for Workspaces, Templates and Settings.
 
-- `Ctrl+P` opens the searchable action palette.
-- `/` searches, `f` filters by workspace state, and `v` toggles the flat list.
-- Space selects multiple workspaces or a namespace; use actions on the selection.
-- `i` opens the expandable file tree, `x` hides or shows excluded files, and `z` filters changes.
-- `?` opens shortcuts, F5 refreshes, and `q` returns to the shell.
-
-The action palette includes scaffold forms, batch operations, template management, recovery and storage settings.
+- Move between tiles with the arrow keys or click a tile. Enter opens a group, and Backspace goes up one level.
+- Press Tab to focus details. Use ← and → to switch between Overview, Files and Git log. Press `z` to enlarge or restore the current view.
+- Press `i` for the current file tree. Click a folder or press Enter to expand it. A ✓ marks included entries and a × marks excluded ones. Press `x` to hide or show excluded entries.
+- Press `l` for the latest 100 commits on the current Git branch. Closed workspaces use their saved Git data.
+- Use `/` to search, `f` to filter by state, and `v` to toggle a flat view. Space selects multiple workspaces or an entire group.
+- `Ctrl+P` opens all actions, `?` shows shortcuts, F5 refreshes, and `q` quits.
 
 ## Create and switch workspaces
 

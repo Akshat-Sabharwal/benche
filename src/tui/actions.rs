@@ -1,7 +1,7 @@
 use crate::{builtin_language, prepare_environment, toolchain};
 use anyhow::{Context, Result, ensure};
-use benche::{Engine, InstanceInfo, ScaffoldSpec, TemplateInfo, WorkspaceDetails};
-use std::path::PathBuf;
+use benche::{Engine, FileInfo, GitCommit, InstanceInfo, ScaffoldSpec, TemplateInfo};
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) struct Snapshot {
     pub workspaces: Vec<InstanceInfo>,
@@ -26,6 +26,29 @@ impl Snapshot {
     }
 }
 
+/// Index once in the reader thread. Expanding a directory or moving the
+/// cursor should only walk visible branches, even with large excluded trees.
+pub(super) struct SnapshotTree(BTreeMap<String, Vec<FileInfo>>);
+
+impl SnapshotTree {
+    fn new(files: Vec<FileInfo>) -> Self {
+        let mut children: BTreeMap<String, Vec<FileInfo>> = BTreeMap::new();
+        for file in files {
+            let parent = file.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            children.entry(parent.to_owned()).or_default().push(file);
+        }
+        for entries in children.values_mut() {
+            // The snapshot is already sorted by path. Preserve that ordering within each group.
+            entries.sort_by_key(|file| (file.state == "excluded", file.kind != "directory"));
+        }
+        Self(children)
+    }
+
+    pub fn children(&self, path: &str) -> &[FileInfo] {
+        self.0.get(path).map_or(&[], Vec::as_slice)
+    }
+}
+
 pub(super) struct CreateRequest {
     pub names: Vec<String>,
     pub template: Option<String>,
@@ -39,6 +62,7 @@ pub(super) struct CreateRequest {
 pub(super) enum Operation {
     Refresh,
     Inspect(String),
+    GitLog(String),
     Create(CreateRequest),
     Open {
         names: Vec<String>,
@@ -75,7 +99,8 @@ impl Operation {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Refresh => "Refreshing",
-            Self::Inspect(_) => "Reading project",
+            Self::Inspect(_) => "Reading files",
+            Self::GitLog(_) => "Reading Git log",
             Self::Create(_) => "Creating",
             Self::Open { .. } => "Opening",
             Self::Close(_) => "Saving",
@@ -125,7 +150,8 @@ pub(super) enum Outcome {
         text: String,
         workspace: Option<String>,
     },
-    Details(Box<WorkspaceDetails>),
+    Files(String, Result<SnapshotTree>),
+    GitLog(String, Result<Option<Vec<GitCommit>>>),
 }
 
 impl Outcome {
@@ -154,7 +180,7 @@ pub(super) fn run(
     override_path: Option<PathBuf>,
     op: Operation,
 ) -> JobResult {
-    let inspect = matches!(op, Operation::Inspect(_));
+    let inspect = matches!(op, Operation::Inspect(_) | Operation::GitLog(_));
     let outcome = (|| {
         if let Operation::MoveStorage(path) = op {
             ensure!(
@@ -191,7 +217,14 @@ pub(super) fn run(
 fn execute(engine: &Engine, op: Operation) -> Result<Outcome> {
     match op {
         Operation::Refresh => Ok(Outcome::message("Refreshed")),
-        Operation::Inspect(name) => Ok(Outcome::Details(Box::new(engine.inspect_details(&name)?))),
+        Operation::Inspect(name) => {
+            let files = engine.snapshot_files(&name).map(SnapshotTree::new);
+            Ok(Outcome::Files(name, files))
+        }
+        Operation::GitLog(name) => {
+            let log = engine.git_log(&name);
+            Ok(Outcome::GitLog(name, log))
+        }
         Operation::Create(request) => {
             let spec = match request.scaffold {
                 Some(spec) => Some(spec),
