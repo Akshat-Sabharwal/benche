@@ -385,7 +385,10 @@ impl App {
                         .collect()
                 } else {
                     let tree = WorkspaceTree::new(&self.snapshot.workspaces, self.scope.as_deref());
-                    tree.rows(false)
+                    let mut children = tree.rows(false);
+                    // Keep the tree's alphabetical order within each section.
+                    children.sort_by_key(|row| !row.is_container);
+                    children
                         .into_iter()
                         .map(|row| {
                             if let Some(info) = row.workspace() {
@@ -653,12 +656,18 @@ impl App {
     }
 
     fn move_grid(&mut self, down: bool) {
-        let columns = self.geometry.columns.max(1);
-        let row = self.nav_selected / columns;
-        if down && (row + 1) * columns < self.rows().len() {
-            self.move_nav(columns as isize);
-        } else if !down && row > 0 {
-            self.move_nav(-(columns as isize));
+        let rows = &self.geometry.tile_rows;
+        let Some(row) = rows
+            .iter()
+            .position(|range| range.contains(&self.nav_selected))
+        else {
+            return;
+        };
+        let next = if down { row + 1 } else { row.saturating_sub(1) };
+        if let Some(target) = rows.get(next) {
+            let column = self.nav_selected - rows[row].start;
+            let index = (target.start + column).min(target.end - 1);
+            self.move_nav(index as isize - self.nav_selected as isize);
         }
     }
 
@@ -2164,20 +2173,32 @@ mod tests {
         execute(&mut app, Operation::Refresh);
         key(&mut app, KeyCode::Home)?;
         let board = screen(&mut app, 80, 24);
-        assert_eq!(app.geometry.columns, 3);
-        assert!(board.contains("group/"));
-        assert!(!board.contains("group:a"));
+        assert_eq!(app.geometry.tile_rows, [0..1, 1..4, 4..5]);
+        assert!(board.contains("Groups") && board.contains("Workspaces ─"));
+        assert!(board.contains("group/") && !board.contains("group:a"));
+        let group = app.geometry.tiles[0].1;
+        let first = app.geometry.tiles[1].1;
+        assert_eq!(group.x, first.x);
+        assert!(group.bottom() < first.y);
         key(&mut app, KeyCode::Down)?;
-        assert_eq!(app.selected_row().unwrap().key, "last");
+        assert_eq!(app.selected_row().unwrap().key, "alpha");
+        assert!(screen(&mut app, 80, 24).contains("Stored delta"));
+        key(&mut app, KeyCode::Down)?;
+        assert_eq!(app.selected_row().unwrap().key, "omega");
         screen(&mut app, 80, 24);
-        assert_eq!(app.geometry.tiles[0].0, 3);
+        assert_eq!(app.geometry.tiles[0].0, 1);
+        key(&mut app, KeyCode::Up)?;
+        key(&mut app, KeyCode::Right)?;
         key(&mut app, KeyCode::Up)?;
         screen(&mut app, 80, 24);
-        let group = app.geometry.tiles[2].1;
+        assert_eq!(app.selected_row().unwrap().key, "group/");
         click(&mut app, group);
-        assert_eq!(app.selected_workspace().unwrap().name, "group:a");
+        assert_eq!(app.selected_row().unwrap().key, "group:sub/");
         assert_eq!(app.rows().len(), 2);
-        key(&mut app, KeyCode::Right)?;
+        screen(&mut app, 80, 24);
+        key(&mut app, KeyCode::Down)?;
+        assert_eq!(app.selected_workspace().unwrap().name, "group:a");
+        key(&mut app, KeyCode::Up)?;
         key(&mut app, KeyCode::Enter)?;
         assert_eq!(app.selected_workspace().unwrap().name, "group:sub:x");
         key(&mut app, KeyCode::Backspace)?;

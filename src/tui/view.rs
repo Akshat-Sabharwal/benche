@@ -21,7 +21,7 @@ pub(super) struct Geometry {
     pub tabs: Vec<(DetailTab, Rect)>,
     pub nav: Rect,
     pub tiles: Vec<(usize, Rect)>,
-    pub columns: usize,
+    pub tile_rows: Vec<std::ops::Range<usize>>,
     pub back: Rect,
     pub content: Rect,
     pub file_area: Rect,
@@ -93,20 +93,35 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let mut detail = body;
     if show_nav {
         let columns = ((body.width + GAP) / 26).clamp(1, 6) as usize;
-        app.geometry.columns = columns;
+        let groups = rows.partition_point(|row| row.kind == RowKind::Group);
+        let split = groups > 0 && groups < rows.len();
+        // A partial group row never shares its remaining cells with workspaces.
+        for section in [0..groups, groups..rows.len()] {
+            let end = section.end;
+            app.geometry
+                .tile_rows
+                .extend(section.step_by(columns).map(|i| i..(i + columns).min(end)));
+        }
+        let heading = u16::from(groups > 0);
         let max_height = if show_details {
-            body.height.saturating_sub(12)
+            // Keep both sections in view on a standard 80 × 24 terminal.
+            let minimum = if split && body.height >= 17 {
+                2 * (TILE_HEIGHT + 1)
+            } else {
+                0
+            };
+            body.height.saturating_sub(12 + heading).max(minimum)
         } else {
-            body.height
+            body.height.saturating_sub(heading)
         };
         let visible_rows = (max_height / (TILE_HEIGHT + 1)).max(1) as usize;
-        let count = rows.len().div_ceil(columns).min(visible_rows);
+        let count = app.geometry.tile_rows.len().min(visible_rows);
         let height = if !show_details {
             body.height
         } else if count == 0 {
             2
         } else {
-            count as u16 * (TILE_HEIGHT + 1)
+            count as u16 * (TILE_HEIGHT + 1) + heading
         };
         let [nav, _, rest] = Layout::vertical([
             Constraint::Length(height),
@@ -114,7 +129,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             Constraint::Min(0),
         ])
         .areas(body);
-        navigation(frame, nav, app, &rows, columns, count);
+        navigation(frame, nav, app, &rows, columns, count, groups > 0);
         detail = rest;
     }
     if show_details {
@@ -203,16 +218,19 @@ fn navigation(
     rows: &[NavRow],
     columns: usize,
     count: usize,
+    sectioned: bool,
 ) {
     app.geometry.nav = area;
-    let row = app.nav_selected / columns;
+    let tile_rows = &app.geometry.tile_rows;
+    let row = tile_rows.partition_point(|range| range.end <= app.nav_selected);
     app.nav_scroll = app
         .nav_scroll
         .min(row)
         .max((row + 1).saturating_sub(count))
-        .min(rows.len().div_ceil(columns).saturating_sub(count));
-    let start = app.nav_scroll * columns;
-    let end = (start + columns * count).min(rows.len());
+        .min(tile_rows.len().saturating_sub(count));
+    let visible = &tile_rows[app.nav_scroll..app.nav_scroll + count];
+    let start = visible.first().map_or(0, |range| range.start);
+    let end = visible.last().map_or(0, |range| range.end);
     let pos = if end < rows.len() || start > 0 {
         format!("{}–{end} of {} tiles", start + 1, rows.len())
     } else {
@@ -302,24 +320,43 @@ fn navigation(
     let widths = Layout::horizontal(vec![Constraint::Fill(1); columns])
         .spacing(GAP)
         .split(area);
-    for (i, row) in rows.iter().enumerate().take(end).skip(start) {
-        let column = widths[i % columns];
-        let y = area.y + 1 + ((i - start) / columns) as u16 * (TILE_HEIGHT + 1);
-        let rect = Rect::new(
-            column.x,
-            y,
-            column.width,
-            TILE_HEIGHT.min(area.bottom().saturating_sub(y)),
-        );
-        app.geometry.tiles.push((i, rect));
-        tile(frame, rect, row, app, i == app.nav_selected);
+    let mut previous = None;
+    for (line, indices) in visible.iter().enumerate() {
+        let kind = rows[indices.start].kind;
+        let y = area.y + 1 + line as u16 * (TILE_HEIGHT + 1);
+        if sectioned && previous != Some(kind) {
+            let label = match kind {
+                RowKind::Group => "Groups",
+                RowKind::Template => "Templates",
+                _ => "Workspaces",
+            };
+            let rule = "─".repeat((area.width as usize).saturating_sub(label.len() + 1));
+            let heading = Line::from(vec![
+                Span::styled(label, primary()),
+                Span::styled(format!(" {rule}"), dim()),
+            ]);
+            frame.render_widget(Paragraph::new(heading), Rect::new(area.x, y, area.width, 1));
+        }
+        previous = Some(kind);
+        let y = y + u16::from(sectioned);
+        for (column, index) in indices.clone().enumerate() {
+            let slot = widths[column];
+            let rect = Rect::new(
+                slot.x,
+                y,
+                slot.width,
+                TILE_HEIGHT.min(area.bottom().saturating_sub(y)),
+            );
+            app.geometry.tiles.push((index, rect));
+            tile(frame, rect, &rows[index], app, index == app.nav_selected);
+        }
     }
 }
 
 fn tile(frame: &mut Frame, area: Rect, row: &NavRow, app: &App, selected: bool) {
     let focused = selected && app.focus == Focus::Navigation;
     let block = if row.kind == RowKind::Group {
-        panel(Line::styled(" Group ", primary()), focused).border_type(BorderType::Double)
+        panel("", focused).border_type(BorderType::Double)
     } else {
         panel("", focused)
     };
@@ -604,7 +641,7 @@ fn overview(frame: &mut Frame, area: Rect, app: &mut App) {
         project.extend(storage);
         "Configuration"
     };
-    if area.width >= 74 && area.height >= 6 {
+    if area.width >= 74 && area.height >= 5 {
         let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Fill(1)])
             .spacing(GAP)
             .areas(area);
