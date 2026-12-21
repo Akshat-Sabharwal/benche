@@ -3,6 +3,7 @@ mod inline_terminal;
 mod output;
 mod palette;
 mod scaffold_form;
+mod template_tree;
 mod toolchain;
 mod tui;
 mod workspace_tree;
@@ -201,8 +202,11 @@ enum TemplateCommand {
         #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_template_names))]
         names: Vec<String>,
     },
-    /// List available template revisions and policies.
-    Ls,
+    /// List built-in starters and saved templates, or the contents of a saved group.
+    Ls {
+        #[arg(value_name = "group", add = ArgValueCompleter::new(complete_template_groups))]
+        group: Option<String>,
+    },
     /// Remove an unused template revision.
     Rm {
         #[arg(value_name = "name", required = true, add = ArgValueCompleter::new(complete_templates))]
@@ -255,6 +259,19 @@ fn complete_create_templates(current: &OsStr) -> Vec<CompletionCandidate> {
     }
     names.push("builtin".into());
     matching_candidates(names, current)
+}
+
+fn complete_template_groups(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok((_, templates)) = Engine::completion_names(completion_data_dir()) else {
+        return vec![];
+    };
+    let mut groups = std::collections::BTreeSet::new();
+    for name in templates {
+        for (index, _) in name.match_indices(':') {
+            groups.insert(name[..index].to_owned());
+        }
+    }
+    matching_candidates(groups.into_iter().collect(), current)
 }
 
 fn complete_templates(current: &OsStr) -> Vec<CompletionCandidate> {
@@ -674,9 +691,19 @@ fn run() -> Result<()> {
                     );
                 }
             }
-            TemplateCommand::Ls => {
-                output::builtin_templates();
-                output::templates(&engine.templates()?);
+            TemplateCommand::Ls { group } => {
+                let templates = engine.templates()?;
+                let level = template_tree::TemplateLevel::new(&templates, group.as_deref());
+                if let Some(group) = &group {
+                    ensure!(
+                        !level.groups.is_empty() || !level.revisions.is_empty(),
+                        "unknown template group {group}"
+                    );
+                    output::heading(&format!("Saved templates in {group}"));
+                } else {
+                    output::builtin_templates();
+                }
+                output::templates(level);
             }
             TemplateCommand::Rm { names } => {
                 output::progress("Removing templates…", || {

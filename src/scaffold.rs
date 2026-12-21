@@ -63,11 +63,21 @@ impl Language {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScaffoldSpec {
     pub language: Language,
+    #[serde(deserialize_with = "read_framework")]
     pub framework: String,
     pub runtime: String,
     pub typescript: bool,
     pub package_manager: String,
     pub build_tool: String,
+}
+
+// Old stores used the language's standard library as a separate option.
+fn read_framework<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+    let value = String::deserialize(de)?;
+    Ok(match value.as_str() {
+        "net/http" | "native HTTP" | "jdk http" | "stdlib" | "console" => "vanilla".into(),
+        _ => value,
+    })
 }
 
 impl ScaffoldSpec {
@@ -101,13 +111,13 @@ impl ScaffoldSpec {
 
     pub fn frameworks(&self) -> &'static [&'static str] {
         match self.language {
-            Language::Go => &["vanilla", "net/http", "chi"],
+            Language::Go => &["vanilla", "chi"],
             Language::Rust => &["vanilla", "axum", "actix-web"],
             Language::C | Language::Cpp => &["vanilla", "libmicrohttpd"],
-            Language::Js if self.runtime == "deno" => &["vanilla", "native HTTP", "hono"],
-            Language::Js => &["vanilla", "native HTTP", "express", "fastify"],
-            Language::Java => &["vanilla", "spring boot", "jdk http"],
-            Language::Python => &["vanilla", "fastapi", "flask", "stdlib"],
+            Language::Js if self.runtime == "deno" => &["vanilla", "hono"],
+            Language::Js => &["vanilla", "express", "fastify"],
+            Language::Java => &["vanilla", "spring boot"],
+            Language::Python => &["vanilla", "fastapi", "flask"],
         }
     }
 

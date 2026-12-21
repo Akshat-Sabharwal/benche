@@ -20,11 +20,12 @@ Ensure `~/.local/bin` is on your PATH. The dashboard is available on the `tui` b
 Run `benche` to open the dashboard. Use `1`, `2` and `3` for Workspaces, Templates and Settings.
 
 - Move between tiles with the arrow keys or click a tile. Enter opens a group, and Backspace goes up one level.
-- Press Tab to focus details. Use ← and → to switch between Overview, Files and Git log. Press `z` to enlarge or restore the current view.
-- Press `i` for the current file tree. Click a folder or press Enter to expand it. A ✓ marks included entries and a × marks excluded ones. Press `x` to hide or show excluded entries.
-- Press `l` for the latest 100 commits on the current Git branch. Closed workspaces use their saved Git data.
+- Press Tab to focus details. Use ← and → to switch between Overview, Files and the workspace log. Press `z` to enlarge or restore the current view.
+- Press `i` for the current file tree. Click a folder or press Enter to expand it. Grey entries are excluded. Backspace jumps to the parent folder. Press `x` to hide or show excluded entries.
+- Press `l` for the latest 100 Git commits. Without a repository, Spacelog shows files created, modified or deleted since the previous save. Closing or switching records pending changes. Excluded files and unchanged saves are skipped.
 - Use `/` to search, `f` to filter by state, and `v` to toggle a flat view. Space selects multiple workspaces or an entire group.
-- `Ctrl+P` opens all actions, `?` shows shortcuts, F5 refreshes, and `q` quits.
+- In Templates, `b` switches between saved templates and built-in starters.
+- `Ctrl+P` opens actions by category. Type to search all categories. `?` shows shortcuts, F5 refreshes, and `q` quits.
 
 ## Create and switch workspaces
 
@@ -57,12 +58,12 @@ benche scaffold web --language js
 
 | Language | Options |
 |---|---|
-| Go | Vanilla, net/http, Chi |
+| Go | Vanilla, Chi |
 | Rust | Vanilla, Axum, Actix Web |
 | C / C++ | Vanilla, libmicrohttpd, Make, CMake |
 | JS | Vanilla, Node.js, Bun, Deno, JavaScript or TypeScript, optional frameworks |
-| Java | Vanilla, Spring Boot, JDK HTTP, Maven, Gradle |
-| Python | Vanilla, FastAPI, Flask, standard library |
+| Java | Vanilla, Spring Boot, Maven, Gradle |
+| Python | Vanilla, FastAPI, Flask |
 
 The default framework is vanilla. Starters generate structure, manifests and empty source files. Navigate the form with Tab or arrow keys, use Enter to create the workspace, and Esc to cancel. It offers installation of missing tools. Node.js defaults to pnpm, and Python uses a local virtual environment.
 
@@ -72,6 +73,8 @@ Use `--install-tools` to install missing tools outside the form. Dependency dire
 
 ```sh
 benche template ls
+benche template add team:web:starter ~/projects/starter
+benche template ls team:web
 benche template add starter ~/projects/starter
 benche create service --template starter
 benche template create custom

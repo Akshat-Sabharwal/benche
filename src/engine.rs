@@ -1,5 +1,5 @@
 use crate::{
-    ScaffoldSpec, config,
+    ScaffoldSpec, SpaceBatch, WorkspaceLog, config,
     inspection::{self, WorkspaceDetails},
     store::*,
     tree::{self, Entry, Manifest},
@@ -573,9 +573,18 @@ impl Engine {
     ) -> Result<TemplateInfo> {
         validate_name(name)?;
         ensure!(
-            name != "empty" && !name.starts_with("builtin:"),
+            !matches!(name, "empty" | "builtin")
+                && !name.starts_with("builtin:")
+                && !name.starts_with("empty:"),
             "reserved template name: {name}"
         );
+        for existing in registry.templates.iter().filter(|t| t.owner.is_none()) {
+            ensure!(
+                !is_descendant(name, &existing.name) && !is_descendant(&existing.name, name),
+                "template {name} conflicts with {}. A template cannot also be a group",
+                existing.name
+            );
+        }
         let revision = registry
             .templates
             .iter()
@@ -1428,6 +1437,16 @@ impl Engine {
         sync_dir(&blobs)?;
         let generation = id();
         let changes = changes_from(&previous.effective, &effective);
+        // Publish the journal with its generation. A failed save or recovery
+        // cannot append a partial or duplicate batch to the active log.
+        let mut history = self.saved_spacelog(instance)?;
+        if !actual.contains_key(".git") {
+            let mut batch = SpaceBatch::from_changes(&previous.effective, &changes);
+            if !batch.files.is_empty() {
+                batch.saved_at = Some(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
+                history.push(batch);
+            }
+        }
         self.save_generation(
             instance,
             &generation,
@@ -1438,7 +1457,25 @@ impl Engine {
                 changes,
             },
         )?;
+        if !history.is_empty() {
+            write_json(
+                &self
+                    .generation_path(&instance.id, &generation)
+                    .with_file_name("spacelog.json"),
+                &history,
+            )?;
+        }
         Ok(generation)
+    }
+
+    fn saved_spacelog(&self, instance: &Instance) -> Result<Vec<SpaceBatch>> {
+        let path = self
+            .generation_path(&instance.id, &instance.generation)
+            .with_file_name("spacelog.json");
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        read_json(&path)
     }
 
     fn finish_close(
@@ -1763,6 +1800,12 @@ impl Engine {
             adopted_baseline: template
                 .is_some_and(|template| template.owner.is_some() && template.scaffold.is_none()),
             scaffold: template.and_then(|template| template.scaffold.clone()),
+            has_git: match session {
+                Some(session) if matches!(session.phase, Phase::Open) => {
+                    session.target.join(".git").is_dir()
+                }
+                _ => saved.contains_key(".git"),
+            },
             template_config_excluded: instance.template_config,
         }
     }
@@ -1856,12 +1899,48 @@ impl Engine {
             .collect())
     }
 
-    /// Read HEAD without opening a session. Only Git metadata is restored
-    /// for a closed workspace, inside a private temporary directory.
-    pub fn git_log(&self, name: &str) -> Result<Option<Vec<crate::GitCommit>>> {
+    /// Git takes precedence, including an initialized repository with no commits.
+    pub fn workspace_log(&self, name: &str) -> Result<WorkspaceLog> {
         let lock = self.lock()?;
         let registry = self.registry()?;
         let instance = self.resolve_instance(&registry, name)?;
+        if let Some(commits) = self.git_log_locked(&registry, &instance)? {
+            return Ok(WorkspaceLog::Git(commits));
+        }
+        let mut history = self.saved_spacelog(&instance)?;
+        if let Some(actual) = self.live_manifest(&registry, &instance)? {
+            let previous = self.generation(&instance)?;
+            let effective = filtered(
+                &actual,
+                &instance.exclusions,
+                &instance.inclusions,
+                instance.template_config,
+            );
+            let changes = changes_from(&previous.effective, &effective);
+            let pending = SpaceBatch::from_changes(&previous.effective, &changes);
+            if !pending.files.is_empty() {
+                history.push(pending);
+            }
+        }
+        drop(lock);
+        history.reverse();
+        Ok(WorkspaceLog::Spacelog(history))
+    }
+
+    /// Read HEAD without opening a session. Only Git metadata is restored
+    /// for a closed workspace, inside a private temporary directory.
+    pub fn git_log(&self, name: &str) -> Result<Option<Vec<crate::GitCommit>>> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        self.git_log_locked(&registry, &instance)
+    }
+
+    fn git_log_locked(
+        &self,
+        registry: &Registry,
+        instance: &Instance,
+    ) -> Result<Option<Vec<crate::GitCommit>>> {
         if let Some(session) = registry.sessions.get(&instance.id)
             && matches!(session.phase, Phase::Open)
         {
@@ -1871,7 +1950,7 @@ impl Engine {
             }
             return crate::git::read(&session.target).map(Some);
         }
-        let mut git = self.generation(&instance)?.effective;
+        let mut git = self.generation(instance)?.effective;
         if !git.contains_key(".git") {
             return Ok(None);
         }
@@ -1879,9 +1958,8 @@ impl Engine {
         let baseline = self.template_manifest(&instance.template_id)?;
         let temp = tempfile::tempdir()?;
         tree::materialize(temp.path(), &git, |path, entry| {
-            self.source(&instance, &baseline, path, entry)
+            self.source(instance, &baseline, path, entry)
         })?;
-        drop(lock);
         crate::git::read(temp.path()).map(Some)
     }
 

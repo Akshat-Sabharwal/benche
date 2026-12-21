@@ -3,7 +3,7 @@ use crate::{
     workspace_tree::WorkspaceTree,
 };
 use anyhow::{Result, ensure};
-use benche::{FileInfo, InstanceInfo, Language, TemplateInfo, WorkspaceDetails};
+use benche::{FileInfo, InstanceInfo, Language, WorkspaceDetails};
 use chrono::{DateTime, Utc};
 use clap::ValueEnum;
 use comfy_table::{
@@ -302,6 +302,7 @@ pub fn workspaces(instances: &[InstanceInfo], tree: bool, scope: Option<&str>) {
 pub fn builtin_templates() {
     heading("Built-in starters");
     let mut list = columns(&["Template", "Language"]);
+    list.add_row([Cell::new("empty"), Cell::new("Empty workspace")]);
     for language in Language::ALL {
         list.add_row([
             Cell::new(format!("builtin:{}", language.name())),
@@ -312,9 +313,27 @@ pub fn builtin_templates() {
     heading("Saved templates");
 }
 
-pub fn templates(templates: &[TemplateInfo]) {
+pub fn templates(level: crate::template_tree::TemplateLevel<'_>) {
+    if level.revisions.is_empty() && level.groups.is_empty() {
+        println!("  No saved templates yet");
+        return;
+    }
     let mut list = columns(&["Template", "Revision", "Size", "File policy", "Description"]);
-    for template in templates {
+    for (group, entries) in level.groups {
+        let mut name = Cell::new(format!("{group}/"));
+        if styled() {
+            name = name.add_attribute(Attribute::Bold).fg(PRIMARY.table());
+        }
+        list.add_row([
+            name,
+            Cell::new("-"),
+            Cell::new(size(entries.iter().map(|info| info.logical_size).sum()))
+                .set_alignment(CellAlignment::Right),
+            Cell::new("-"),
+            Cell::new(format!("{} revisions", entries.len())),
+        ]);
+    }
+    for (label, template) in level.revisions {
         let policy = if template.inclusions.is_empty() {
             "All files".into()
         } else {
@@ -326,7 +345,7 @@ pub fn templates(templates: &[TemplateInfo]) {
             format!("{policy}, {} excluded", template.exclusions.len())
         };
         list.add_row([
-            Cell::new(&template.name),
+            Cell::new(label),
             Cell::new(template.revision).set_alignment(CellAlignment::Right),
             Cell::new(size(template.logical_size)).set_alignment(CellAlignment::Right),
             Cell::new(policy),

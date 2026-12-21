@@ -1,6 +1,6 @@
 use crate::{builtin_language, prepare_environment, toolchain};
 use anyhow::{Context, Result, ensure};
-use benche::{Engine, FileInfo, GitCommit, InstanceInfo, ScaffoldSpec, TemplateInfo};
+use benche::{Engine, FileInfo, InstanceInfo, ScaffoldSpec, TemplateInfo, WorkspaceLog};
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) struct Snapshot {
@@ -62,7 +62,7 @@ pub(super) struct CreateRequest {
 pub(super) enum Operation {
     Refresh,
     Inspect(String),
-    GitLog(String),
+    Log(String),
     Create(CreateRequest),
     Open {
         names: Vec<String>,
@@ -100,7 +100,7 @@ impl Operation {
         match self {
             Self::Refresh => "Refreshing",
             Self::Inspect(_) => "Reading files",
-            Self::GitLog(_) => "Reading Git log",
+            Self::Log(_) => "Reading log",
             Self::Create(_) => "Creating",
             Self::Open { .. } => "Opening",
             Self::Close(_) => "Saving",
@@ -151,7 +151,7 @@ pub(super) enum Outcome {
         workspace: Option<String>,
     },
     Files(String, Result<SnapshotTree>),
-    GitLog(String, Result<Option<Vec<GitCommit>>>),
+    Log(String, Result<WorkspaceLog>),
 }
 
 impl Outcome {
@@ -180,7 +180,7 @@ pub(super) fn run(
     override_path: Option<PathBuf>,
     op: Operation,
 ) -> JobResult {
-    let inspect = matches!(op, Operation::Inspect(_) | Operation::GitLog(_));
+    let inspect = matches!(op, Operation::Inspect(_) | Operation::Log(_));
     let outcome = (|| {
         if let Operation::MoveStorage(path) = op {
             ensure!(
@@ -221,9 +221,9 @@ fn execute(engine: &Engine, op: Operation) -> Result<Outcome> {
             let files = engine.snapshot_files(&name).map(SnapshotTree::new);
             Ok(Outcome::Files(name, files))
         }
-        Operation::GitLog(name) => {
-            let log = engine.git_log(&name);
-            Ok(Outcome::GitLog(name, log))
+        Operation::Log(name) => {
+            let log = engine.workspace_log(&name);
+            Ok(Outcome::Log(name, log))
         }
         Operation::Create(request) => {
             let spec = match request.scaffold {

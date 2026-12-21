@@ -8,7 +8,7 @@ use self::{
 };
 use crate::{output, workspace_tree::WorkspaceTree};
 use anyhow::{Context, Result, ensure};
-use benche::{Engine, FileInfo, GitCommit, InstanceInfo, Language, ScaffoldSpec, TemplateInfo};
+use benche::{Engine, FileInfo, InstanceInfo, Language, ScaffoldSpec, TemplateInfo, WorkspaceLog};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
@@ -39,15 +39,16 @@ enum Page {
 enum DetailTab {
     Overview,
     Files,
-    Git,
+    Log,
 }
 impl DetailTab {
-    const ALL: [Self; 3] = [Self::Overview, Self::Files, Self::Git];
-    fn name(self) -> &'static str {
+    const ALL: [Self; 3] = [Self::Overview, Self::Files, Self::Log];
+    fn name(self, has_git: bool) -> &'static str {
         match self {
             Self::Files => "Files",
             Self::Overview => "Overview",
-            Self::Git => "Git log",
+            Self::Log if has_git => "Git log",
+            Self::Log => "Spacelog",
         }
     }
     fn next(self, direction: isize) -> Self {
@@ -194,6 +195,20 @@ impl Action {
             Self::Help => "?",
         }
     }
+    fn section(self) -> usize {
+        match self {
+            Self::Create
+            | Self::Scaffold
+            | Self::Open
+            | Self::Switch
+            | Self::Close
+            | Self::Remove
+            | Self::Rename => 0,
+            Self::Import | Self::Capture | Self::RemoveTemplate => 1,
+            _ => 2,
+        }
+    }
+
     fn matches_page(self, page: Page) -> bool {
         match self {
             Self::Open | Self::Switch | Self::Close | Self::Rename | Self::Remove => {
@@ -230,6 +245,7 @@ enum Dialog {
         form: Form,
     },
     Palette {
+        section: usize,
         query: String,
         selected: usize,
     },
@@ -254,6 +270,8 @@ struct App {
     file_scroll: usize,
     detail_scroll: u16,
     scope: Option<String>,
+    template_scope: Option<String>,
+    builtins: bool,
     expanded_files: BTreeSet<String>,
     marked: BTreeSet<String>,
     marked_templates: BTreeSet<String>,
@@ -265,7 +283,7 @@ struct App {
     zoom: bool,
     selected_at: Instant,
     snapshot_files: Option<Result<SnapshotTree>>,
-    git_log: Option<Result<Option<Vec<GitCommit>>>>,
+    workspace_log: Option<Result<WorkspaceLog>>,
     dialog: Option<Dialog>,
     worker: Option<(JoinHandle<JobResult>, &'static str)>,
     status: String,
@@ -299,6 +317,8 @@ impl App {
             file_scroll: 0,
             detail_scroll: 0,
             scope: None,
+            template_scope: None,
+            builtins: false,
             expanded_files: BTreeSet::new(),
             marked: BTreeSet::new(),
             marked_templates: BTreeSet::new(),
@@ -310,7 +330,7 @@ impl App {
             zoom: false,
             selected_at: Instant::now(),
             snapshot_files: None,
-            git_log: None,
+            workspace_log: None,
             dialog: None,
             worker: None,
             status: "Ready".into(),
@@ -393,32 +413,72 @@ impl App {
             }
             Page::Templates => {
                 let mut rows = Vec::new();
-                for language in Language::ALL {
-                    let key = format!("builtin:{}", language.name());
-                    if matches(&key) || matches(language.label()) {
-                        rows.push(NavRow {
-                            key,
-                            label: language.label().into(),
-                            kind: RowKind::Builtin,
-                            state: "Built-in".into(),
-                            bytes: 0,
-                            marked: false,
-                        });
+                if self.builtins {
+                    for language in Language::ALL {
+                        let key = format!("builtin:{}", language.name());
+                        if matches(&key) || matches(language.label()) {
+                            rows.push(NavRow {
+                                key,
+                                label: language.label().into(),
+                                kind: RowKind::Builtin,
+                                state: "Built-in".into(),
+                                bytes: 0,
+                                marked: false,
+                            });
+                        }
                     }
+                    return rows;
                 }
-                for template in &self.snapshot.templates {
-                    let key = format!("{}@{}", template.name, template.revision);
-                    if matches(&key) {
-                        rows.push(NavRow {
-                            label: key.clone(),
-                            marked: self.marked_templates.contains(&key),
-                            key,
-                            kind: RowKind::Template,
-                            state: "Saved".into(),
-                            bytes: template.logical_size,
-                        });
+                let revision = |info: &TemplateInfo, label: &str| {
+                    let key = format!("{}@{}", info.name, info.revision);
+                    NavRow {
+                        label: format!("{label}@{}", info.revision),
+                        marked: self.marked_templates.contains(&key),
+                        key,
+                        kind: RowKind::Template,
+                        state: "Saved".into(),
+                        bytes: info.logical_size,
                     }
+                };
+                if !query.is_empty() {
+                    return self
+                        .snapshot
+                        .templates
+                        .iter()
+                        .filter(|info| {
+                            info.name != "empty"
+                                && matches(&format!("{}@{}", info.name, info.revision))
+                        })
+                        .map(|info| revision(info, &info.name))
+                        .collect();
                 }
+                let level = crate::template_tree::TemplateLevel::new(
+                    &self.snapshot.templates,
+                    self.template_scope.as_deref(),
+                );
+                for (label, members) in level.groups {
+                    let key = self.template_scope.as_ref().map_or_else(
+                        || format!("{label}/"),
+                        |parent| format!("{parent}:{label}/"),
+                    );
+                    rows.push(NavRow {
+                        key,
+                        label: format!("{label}/"),
+                        kind: RowKind::Group,
+                        state: String::new(),
+                        bytes: members.iter().map(|info| info.logical_size).sum(),
+                        marked: members.iter().all(|info| {
+                            self.marked_templates
+                                .contains(&format!("{}@{}", info.name, info.revision))
+                        }),
+                    });
+                }
+                rows.extend(
+                    level
+                        .revisions
+                        .into_iter()
+                        .map(|(label, info)| revision(info, label)),
+                );
                 rows
             }
             Page::Settings => [
@@ -450,6 +510,36 @@ impl App {
             bytes: info.stored_size,
             marked: self.marked.contains(&info.name),
         }
+    }
+
+    fn template_members(&self, group: &str) -> Vec<String> {
+        let prefix = format!("{group}:");
+        self.snapshot
+            .templates
+            .iter()
+            .filter(|info| info.name.starts_with(&prefix))
+            .map(|info| format!("{}@{}", info.name, info.revision))
+            .collect()
+    }
+
+    fn current_scope(&self) -> Option<&str> {
+        match self.page {
+            Page::Templates if !self.builtins => self.template_scope.as_deref(),
+            Page::Workspaces if !self.flat && self.filter == Filter::All => self.scope.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn switch_library(&mut self) {
+        self.builtins = !self.builtins;
+        self.marked_templates.clear();
+        self.nav_selected = 0;
+        self.nav_scroll = 0;
+        self.search.clear();
+        self.searching = false;
+        self.zoom = false;
+        self.focus = Focus::Navigation;
+        self.reset_details_position();
     }
 
     fn group_names(&self, group: &str) -> Vec<String> {
@@ -545,7 +635,7 @@ impl App {
         }
         self.selected_at = Instant::now();
         self.snapshot_files = None;
-        self.git_log = None;
+        self.workspace_log = None;
         self.expanded_files.clear();
     }
 
@@ -584,24 +674,27 @@ impl App {
     }
 
     fn enter_group(&mut self, key: &str) {
-        self.scope = Some(key.trim_end_matches('/').to_owned());
+        let scope = Some(key.trim_end_matches('/').to_owned());
+        if self.page == Page::Templates {
+            self.template_scope = scope;
+        } else {
+            self.scope = scope;
+        }
         self.nav_selected = 0;
         self.nav_scroll = 0;
         self.reset_details_position();
     }
 
     fn leave_group(&mut self) {
-        if let Some(group) = self.scope.take() {
-            self.scope = parent_group(&group);
+        let scope = if self.page == Page::Templates {
+            &mut self.template_scope
+        } else {
+            &mut self.scope
+        };
+        if let Some(group) = scope.take() {
+            *scope = parent_group(&group);
             self.restore_selection(Some(&format!("{group}/")));
         }
-    }
-
-    fn grouped(&self) -> bool {
-        self.page == Page::Workspaces
-            && !self.flat
-            && self.search.is_empty()
-            && self.filter == Filter::All
     }
 
     fn toggle_mark(&mut self) {
@@ -615,13 +708,18 @@ impl App {
                 }
             }
             RowKind::Group => {
-                let names = self.group_names(row.key.trim_end_matches('/'));
-                let all = names.iter().all(|name| self.marked.contains(name));
+                let group = row.key.trim_end_matches('/');
+                let (names, marked) = if self.page == Page::Templates {
+                    (self.template_members(group), &mut self.marked_templates)
+                } else {
+                    (self.group_names(group), &mut self.marked)
+                };
+                let all = names.iter().all(|name| marked.contains(name));
                 for name in names {
                     if all {
-                        self.marked.remove(&name);
+                        marked.remove(&name);
                     } else {
-                        self.marked.insert(name);
+                        marked.insert(name);
                     }
                 }
             }
@@ -634,12 +732,12 @@ impl App {
         }
     }
 
-    fn files(&self) -> Vec<(&FileInfo, usize, bool)> {
+    fn files(&self) -> Vec<(&FileInfo, String, bool)> {
         let Some(Ok(files)) = self.snapshot_files.as_ref() else {
             return vec![];
         };
         let mut rows = Vec::new();
-        self.visit_files(files, "", 0, &mut rows);
+        self.visit_files(files, "", "", &mut rows);
         rows
     }
 
@@ -647,21 +745,33 @@ impl App {
         &self,
         tree: &'a SnapshotTree,
         parent: &str,
-        depth: usize,
-        rows: &mut Vec<(&'a FileInfo, usize, bool)>,
+        prefix: &str,
+        rows: &mut Vec<(&'a FileInfo, String, bool)>,
     ) {
-        for file in tree.children(parent) {
-            if self.hide_excluded && file.state == "excluded" {
-                continue;
-            }
+        let visible = |file: &&FileInfo| !self.hide_excluded || file.state != "excluded";
+        let mut siblings = tree.children(parent).iter().filter(visible).peekable();
+        while let Some(file) = siblings.next() {
+            let last = siblings.peek().is_none();
             let branch = tree
                 .children(&file.path)
                 .iter()
-                .any(|child| !self.hide_excluded || child.state != "excluded");
-            rows.push((file, depth, branch));
+                .any(|child| visible(&child));
+            let elbow = if last { "└─" } else { "├─" };
+            rows.push((file, format!("{prefix}{elbow}"), branch));
             if branch && self.expanded_files.contains(&file.path) {
-                self.visit_files(tree, &file.path, depth + 1, rows);
+                let guide = if last { "   " } else { "│  " };
+                self.visit_files(tree, &file.path, &format!("{prefix}{guide}"), rows);
             }
+        }
+    }
+
+    fn parent_file(&mut self) {
+        let files = self.files();
+        if let Some((file, ..)) = files.get(self.file_selected)
+            && let Some((parent, _)) = file.path.rsplit_once('/')
+            && let Some(index) = files.iter().position(|(entry, ..)| entry.path == parent)
+        {
+            self.file_selected = index;
         }
     }
 
@@ -719,9 +829,21 @@ impl App {
 
     fn suggested_name(&self) -> String {
         self.selected_row()
-            .filter(|row| row.kind == RowKind::Group)
+            .filter(|row| self.page == Page::Workspaces && row.kind == RowKind::Group)
             .map(|row| row.key.trim_end_matches('/').to_owned())
             .map_or_else(String::new, |group| format!("{group}:"))
+    }
+
+    fn template_prefix(&self) -> String {
+        if self.page == Page::Templates && !self.builtins && self.search.is_empty() {
+            if let Some(row) = self.selected_row().filter(|row| row.kind == RowKind::Group) {
+                return format!("{}:", row.key.trim_end_matches('/'));
+            }
+            if let Some(scope) = &self.template_scope {
+                return format!("{scope}:");
+            }
+        }
+        String::new()
     }
 
     fn activate(&mut self, action: Action) -> Result<Option<Operation>> {
@@ -837,7 +959,7 @@ impl App {
                     FormKind::Import,
                     "Import templates",
                     vec![
-                        Field::text("Name(s)", ""),
+                        Field::text("Name(s)", self.template_prefix()),
                         Field::text("Source directory", output::location(&self.target)),
                         Field::text("Exclusions", ""),
                         Field::text("Package manager", ""),
@@ -854,7 +976,7 @@ impl App {
                     FormKind::Capture,
                     "Capture template",
                     vec![
-                        Field::text("Name(s)", ""),
+                        Field::text("Name(s)", self.template_prefix()),
                         Field::text("Open workspace", output::location(target)),
                     ],
                     "Save the current files as one or more reusable template revisions.",
@@ -1079,12 +1201,34 @@ impl App {
         Ok(Some(operation))
     }
 
-    fn palette_actions(&self, query: &str) -> Vec<Action> {
+    fn palette_actions(&self, section: usize, query: &str) -> Vec<Action> {
         let query = query.to_lowercase();
+        let selection = self.selection_names().unwrap_or_default();
+        let selected = |state: &str| {
+            !selection.is_empty()
+                && selection
+                    .iter()
+                    .all(|name| self.workspace(name).is_some_and(|info| info.state == state))
+        };
         Action::ALL
             .into_iter()
             .filter(|action| {
-                action.matches_page(self.page) && action.label().to_lowercase().contains(&query)
+                action.matches_page(self.page)
+                    && (if query.is_empty() {
+                        action.section() == section
+                    } else {
+                        action.label().to_lowercase().contains(&query)
+                    })
+                    && match action {
+                        Action::Close => selected("open"),
+                        Action::Open | Action::Remove => selected("closed"),
+                        Action::Switch => selection.len() == 1 && selected("closed"),
+                        Action::Rename => !selection.is_empty(),
+                        Action::RemoveTemplate => {
+                            !self.marked_templates.is_empty() || self.selected_template().is_some()
+                        }
+                        _ => true,
+                    }
             })
             .collect()
     }
@@ -1123,20 +1267,32 @@ impl App {
                 }
             }
             Dialog::Palette {
+                mut section,
                 mut query,
                 mut selected,
             } => {
                 match key.code {
                     KeyCode::Esc => return Ok(None),
                     KeyCode::Enter => {
-                        if let Some(action) = self.palette_actions(&query).get(selected).copied() {
+                        if let Some(action) =
+                            self.palette_actions(section, &query).get(selected).copied()
+                        {
                             return self.activate(action);
                         }
                     }
+                    KeyCode::Tab | KeyCode::Right | KeyCode::BackTab | KeyCode::Left => {
+                        let forward = matches!(key.code, KeyCode::Tab | KeyCode::Right);
+                        section = (section + if forward { 1 } else { 2 }) % 3;
+                        query.clear();
+                        selected = 0;
+                    }
                     KeyCode::Up => selected = selected.saturating_sub(1),
                     KeyCode::Down => {
-                        selected =
-                            (selected + 1).min(self.palette_actions(&query).len().saturating_sub(1))
+                        selected = (selected + 1).min(
+                            self.palette_actions(section, &query)
+                                .len()
+                                .saturating_sub(1),
+                        )
                     }
                     KeyCode::Backspace => {
                         query.pop();
@@ -1152,7 +1308,11 @@ impl App {
                     }
                     _ => {}
                 }
-                self.dialog = Some(Dialog::Palette { query, selected });
+                self.dialog = Some(Dialog::Palette {
+                    section,
+                    query,
+                    selected,
+                });
             }
             Dialog::Confirm { prompt, operation } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => return Ok(Some(operation)),
@@ -1212,6 +1372,11 @@ impl App {
                 "Wait for the current operation to finish"
             );
             self.dialog = Some(Dialog::Palette {
+                section: match self.page {
+                    Page::Workspaces => 0,
+                    Page::Templates => 1,
+                    Page::Settings => 2,
+                },
                 query: String::new(),
                 selected: 0,
             });
@@ -1297,7 +1462,15 @@ impl App {
             }
             KeyCode::Left if self.focus == Focus::Navigation => self.move_nav(-1),
             KeyCode::Right if self.focus == Focus::Navigation => self.move_nav(1),
-            KeyCode::Backspace if self.grouped() && self.focus == Focus::Navigation => {
+            KeyCode::Backspace if self.tab == DetailTab::Files && self.focus == Focus::Details => {
+                self.parent_file()
+            }
+            KeyCode::Char('b') if self.page == Page::Templates => self.switch_library(),
+            KeyCode::Backspace
+                if self.current_scope().is_some()
+                    && self.search.is_empty()
+                    && self.focus == Focus::Navigation =>
+            {
                 self.leave_group()
             }
             KeyCode::Enter
@@ -1339,7 +1512,7 @@ impl App {
                 self.file_scroll = 0;
             }
             KeyCode::Char('l') if self.selected_workspace().is_some() => {
-                self.change_tab(DetailTab::Git)
+                self.change_tab(DetailTab::Log)
             }
             KeyCode::Char('z') if self.selected_row().is_some() => {
                 self.zoom = !self.zoom;
@@ -1373,6 +1546,36 @@ impl App {
                 && inside(self.geometry.modal, point)
             {
                 form.click(self.geometry.modal, mouse.row);
+            }
+            return Ok(None);
+        }
+        if let Some(Dialog::Palette {
+            section,
+            query,
+            selected,
+        }) = &mut self.dialog
+        {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                if let Some((index, _)) = self
+                    .geometry
+                    .categories
+                    .iter()
+                    .find(|(_, rect)| inside(*rect, point))
+                {
+                    *section = *index;
+                    *selected = 0;
+                    query.clear();
+                } else if let Some(&(action, _)) = self
+                    .geometry
+                    .commands
+                    .iter()
+                    .find(|(_, rect)| inside(*rect, point))
+                {
+                    self.dialog = None;
+                    return self.activate(action);
+                } else if !inside(self.geometry.modal, point) {
+                    self.dialog = None;
+                }
             }
             return Ok(None);
         }
@@ -1515,6 +1718,13 @@ impl App {
                     {
                         self.scope = self.scope.as_deref().and_then(parent_group);
                     }
+                    while self
+                        .template_scope
+                        .as_ref()
+                        .is_some_and(|scope| self.template_members(scope).is_empty())
+                    {
+                        self.template_scope = self.template_scope.as_deref().and_then(parent_group);
+                    }
                     self.restore_selection(key.as_deref());
                 }
                 Err(error) => {
@@ -1553,12 +1763,12 @@ impl App {
                     self.snapshot_files = Some(files);
                 }
             }
-            Ok(Outcome::GitLog(name, log)) => {
+            Ok(Outcome::Log(name, log)) => {
                 if self
                     .selected_workspace()
                     .is_some_and(|info| info.name == name)
                 {
-                    self.git_log = Some(log);
+                    self.workspace_log = Some(log);
                 }
             }
             Err(error) => self.notify(format!("{error:#}"), true),
@@ -1584,7 +1794,7 @@ impl App {
                 DetailTab::Files if self.snapshot_files.is_none() => {
                     Operation::Inspect(info.name.clone())
                 }
-                DetailTab::Git if self.git_log.is_none() => Operation::GitLog(info.name.clone()),
+                DetailTab::Log if self.workspace_log.is_none() => Operation::Log(info.name.clone()),
                 _ => return Ok(()),
             };
             self.dispatch(op, terminal)?;
@@ -2013,14 +2223,14 @@ mod tests {
         std::fs::write(target.join("cache"), "ignored")?;
         execute(&mut app, Operation::Refresh);
         let overview = screen(&mut app, 80, 24);
-        assert!(overview.contains("Overview") && overview.contains("Git log"));
+        assert!(overview.contains("Overview") && overview.contains("Spacelog"));
         assert!(!overview.contains("History") && !overview.contains("Exclusions"));
         let tab = app.geometry.tabs[1].1;
         click(&mut app, tab);
         execute(&mut app, Operation::Inspect("demo".into()));
         let files = screen(&mut app, 80, 24);
-        assert!(files.contains("✓ lib.rs") && files.contains("× cache"));
-        assert!(files.contains("✓ Included") && files.contains("× Excluded"));
+        assert!(files.contains("│  └─  lib.rs") && files.contains("└─  cache"));
+        assert!(files.contains("Grey = excluded") && !files.contains("✓") && !files.contains("×"));
         assert!(!files.contains("Changes only"));
         let first_row = Rect {
             height: 1,
@@ -2037,9 +2247,9 @@ mod tests {
         screen(&mut app, 80, 24);
         assert!(app.geometry.tiles.is_empty() && app.file_selected == 1);
         key(&mut app, KeyCode::Right)?;
-        execute(&mut app, Operation::GitLog("demo".into()));
-        assert!(screen(&mut app, 80, 24).contains("No Git repository"));
-        app.git_log = Some(Ok(Some(vec![GitCommit {
+        execute(&mut app, Operation::Log("demo".into()));
+        assert!(screen(&mut app, 80, 24).contains("Pending"));
+        app.workspace_log = Some(Ok(WorkspaceLog::Git(vec![benche::GitCommit {
             hash: "abcd123".into(),
             date: "2026-12-21".into(),
             author: "Developer".into(),
@@ -2056,6 +2266,69 @@ mod tests {
         key(&mut app, KeyCode::Char('i'))?;
         assert!(screen(&mut app, 80, 24).contains("lib.rs"));
         assert_eq!(app.file_selected, 1);
+        Ok(())
+    }
+    #[test]
+    fn saved_templates_and_starters_have_independent_navigation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = App::new(Some(temp.path().join("data")))?;
+        let src = temp.path().join("source");
+        std::fs::create_dir(&src)?;
+        for name in ["team:web:app", "team:web:app", "team:docs"] {
+            app.engine
+                .as_ref()
+                .unwrap()
+                .template_add(name, &src, vec![], None)?;
+        }
+        execute(&mut app, Operation::Refresh);
+        key(&mut app, KeyCode::Char('2'))?;
+        assert_eq!(app.rows().len(), 1);
+        assert_eq!(app.selected_row().unwrap().label, "team/");
+        key(&mut app, KeyCode::Enter)?;
+        assert_eq!(app.selected_row().unwrap().key, "team:web/");
+        key(&mut app, KeyCode::Char(' '))?;
+        assert_eq!(app.marked_templates.len(), 2);
+        assert!(app.marked.is_empty());
+        key(&mut app, KeyCode::Enter)?;
+        assert_eq!(app.selected_row().unwrap().key, "team:web:app@1");
+        key(&mut app, KeyCode::Char('b'))?;
+        assert!(app.rows().iter().all(|row| row.kind == RowKind::Builtin));
+        key(&mut app, KeyCode::Char('b'))?;
+        assert_eq!(app.selected_row().unwrap().key, "team:web:app@1");
+        key(&mut app, KeyCode::Char('n'))?;
+        let Some(Dialog::Form { form, .. }) = app.dialog else {
+            panic!("expected create form")
+        };
+        assert_eq!(form.fields[1].as_text(), "team:web:app@1");
+        Ok(())
+    }
+
+    #[test]
+    fn action_picker_groups_commands_and_searches_across_groups() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut app = App::new(Some(temp.path().join("data")))?;
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))?;
+        let initial = screen(&mut app, 80, 24);
+        assert!(initial.contains("Create workspace") && !initial.contains("Move global storage"));
+        key(&mut app, KeyCode::Right)?;
+        assert!(screen(&mut app, 80, 24).contains("Import template"));
+        type_text(&mut app, "storage");
+        assert!(screen(&mut app, 80, 24).contains("Move global storage"));
+        key(&mut app, KeyCode::Esc)?;
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))?;
+        screen(&mut app, 80, 24);
+        let templates = app.geometry.categories[1].1;
+        click(&mut app, templates);
+        screen(&mut app, 80, 24);
+        let import = app.geometry.commands[0].1;
+        click(&mut app, import);
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Form {
+                kind: FormKind::Import,
+                ..
+            })
+        ));
         Ok(())
     }
 }

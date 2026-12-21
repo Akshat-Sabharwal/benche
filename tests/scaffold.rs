@@ -212,3 +212,22 @@ fn missing_tool_installation_uses_the_host_package_manager() {
     );
     assert!(bin.join("go").is_file() && work.join("go.mod").is_file());
 }
+
+#[test]
+fn vanilla_is_the_only_standard_library_choice() {
+    for (language, previous) in [
+        (Language::Go, "net/http"),
+        (Language::Js, "native HTTP"),
+        (Language::Python, "stdlib"),
+        (Language::Java, "jdk http"),
+    ] {
+        let mut spec = ScaffoldSpec::new(language);
+        assert_eq!(spec.frameworks()[0], "vanilla");
+        assert!(!spec.frameworks().contains(&previous));
+        spec.framework = previous.into();
+        let loaded: ScaffoldSpec =
+            serde_json::from_value(serde_json::to_value(spec).unwrap()).unwrap();
+        assert_eq!(loaded.framework, "vanilla");
+        loaded.validate().unwrap();
+    }
+}

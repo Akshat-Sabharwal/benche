@@ -49,6 +49,8 @@ pub struct InstanceInfo {
     pub inclusions: Vec<String>,
     pub package_manager: Option<String>,
     pub adopted_baseline: bool,
+    #[serde(skip)]
+    pub has_git: bool,
     pub template_config_excluded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scaffold: Option<crate::ScaffoldSpec>,
