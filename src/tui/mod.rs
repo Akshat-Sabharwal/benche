@@ -2119,6 +2119,7 @@ mod tests {
             panic!("expected scaffold request")
         };
         let spec = request.scaffold.unwrap();
+        assert!(!request.incognito);
         assert_eq!(spec.language, Language::Js);
         assert_eq!(spec.runtime, "bun");
         assert_eq!(spec.framework, "vanilla");

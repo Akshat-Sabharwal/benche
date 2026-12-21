@@ -45,7 +45,7 @@ benche open project
 - `close` saves changes and clears the working files. The directory stays in place.
 - `open` restores a saved workspace into an empty directory.
 
-Use `--path <directory>` to specify an existing directory with `create`, `scaffold` or `open`. Use `create <name> --incognito` for a disposable workspace that is discarded on close.
+Use `--path <directory>` to specify an existing directory with `create`, `scaffold` or `open`. Add `--incognito` to `create` or `scaffold` for a disposable workspace that is discarded on close.
 
 ## Generate a project
 
@@ -54,7 +54,7 @@ benche create api --template builtin:go
 benche scaffold web --language js
 ```
 
-`create --template` uses the starter's default settings (vanilla). `scaffold` opens a form to choose the language, framework and tools.
+`create --template` uses the starter's default settings (vanilla). `scaffold` opens a form to choose the language, framework, tools and whether to create an incognito workspace.
 
 | Language | Options |
 |---|---|

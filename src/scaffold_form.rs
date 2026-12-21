@@ -12,6 +12,7 @@ use ratatui::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
+    Incognito,
     Language,
     Runtime,
     Code,
@@ -24,6 +25,7 @@ enum Field {
 struct Form {
     spec: ScaffoldSpec,
     install: bool,
+    incognito: bool,
     fixed_language: bool,
     selected: usize,
 }
@@ -45,6 +47,7 @@ impl Form {
             fields.push(Field::Build);
         }
         fields.push(Field::Install);
+        fields.push(Field::Incognito);
         fields
     }
 
@@ -54,6 +57,10 @@ impl Form {
 
     fn value(&self, field: Field) -> (&'static str, String) {
         match field {
+            Field::Incognito => (
+                "Incognito",
+                if self.incognito { "Yes" } else { "No" }.into(),
+            ),
             Field::Language => ("Language", self.spec.language.label().into()),
             Field::Runtime => ("Runtime", self.spec.runtime.clone()),
             Field::Code => (
@@ -82,6 +89,7 @@ impl Form {
 
     fn change(&mut self, direction: isize) {
         match self.current() {
+            Field::Incognito => self.incognito = !self.incognito,
             Field::Language => {
                 let languages = Language::ALL;
                 self.spec = ScaffoldSpec::new(cycle(&languages, &self.spec.language, direction));
@@ -140,19 +148,21 @@ pub(crate) fn run(
     language: Option<Language>,
     defaults: bool,
     install_tools: bool,
-) -> Result<Option<(ScaffoldSpec, bool)>> {
+    incognito: bool,
+) -> Result<Option<(ScaffoldSpec, bool, bool)>> {
     let spec = ScaffoldSpec::new(language.unwrap_or(Language::Js));
     if defaults || !inline_terminal::available() {
-        return Ok(Some((spec, install_tools)));
+        return Ok(Some((spec, install_tools, incognito)));
     }
     let mut form = Form {
         spec,
         install: true,
+        incognito,
         fixed_language: language.is_some(),
         selected: 0,
     };
     let mut submitted = false;
-    let height = crossterm::terminal::size()?.1.clamp(8, 17);
+    let height = crossterm::terminal::size()?.1.clamp(8, 18);
     inline_terminal::run(height, |terminal| {
         loop {
             let mut origin = 0;
@@ -258,5 +268,5 @@ pub(crate) fn run(
         }
         Ok(())
     })?;
-    Ok(submitted.then_some((form.spec, form.install || install_tools)))
+    Ok(submitted.then_some((form.spec, form.install || install_tools, form.incognito)))
 }

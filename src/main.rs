@@ -73,6 +73,9 @@ enum Command {
         /// Create the starter with its default settings and bypass the form.
         #[arg(long)]
         defaults: bool,
+        /// Create a disposable workspace and open it immediately.
+        #[arg(long)]
+        incognito: bool,
         /// Install missing tools for the selected starter.
         #[arg(long)]
         install_tools: bool,
@@ -459,19 +462,27 @@ fn run() -> Result<()> {
             language,
             path,
             defaults,
+            incognito,
             install_tools,
         } => {
             let names = [name];
             let paths = opening_paths(&names, path.into_iter().collect())?;
             let language = language.as_deref().and_then(Language::from_name);
-            let Some((spec, install_tools)) =
-                scaffold_form::run(&names[0], language, defaults, install_tools)?
+            let Some((spec, install_tools, incognito)) =
+                scaffold_form::run(&names[0], language, defaults, install_tools, incognito)?
             else {
                 println!("Cancelled");
                 return Ok(());
             };
-            let infos =
-                create_builtin(&engine, &names, &spec, vec![], false, &paths, install_tools)?;
+            let infos = create_builtin(
+                &engine,
+                &names,
+                &spec,
+                vec![],
+                incognito,
+                &paths,
+                install_tools,
+            )?;
             report_created(&engine, infos, install_tools)?;
         }
         Command::Open {
