@@ -1,4 +1,4 @@
-//! Built-in backend project starters. Source generation is independent of
+//! Built-in language project starters. Source generation is independent of
 //! toolchain installation and workspace storage.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ impl Language {
             Self::Rust => "Rust",
             Self::Cpp => "C++",
             Self::C => "C",
-            Self::Js => "JavaScript / TypeScript",
+            Self::Js => "JS",
             Self::Java => "Java",
             Self::Python => "Python",
         }
@@ -101,13 +101,13 @@ impl ScaffoldSpec {
 
     pub fn frameworks(&self) -> &'static [&'static str] {
         match self.language {
-            Language::Go => &["net/http", "chi"],
-            Language::Rust => &["axum", "actix-web"],
-            Language::C | Language::Cpp => &["console", "libmicrohttpd"],
-            Language::Js if self.runtime == "deno" => &["native HTTP", "hono"],
-            Language::Js => &["native HTTP", "express", "fastify"],
-            Language::Java => &["spring boot", "jdk http"],
-            Language::Python => &["fastapi", "flask", "stdlib"],
+            Language::Go => &["vanilla", "net/http", "chi"],
+            Language::Rust => &["vanilla", "axum", "actix-web"],
+            Language::C | Language::Cpp => &["vanilla", "libmicrohttpd"],
+            Language::Js if self.runtime == "deno" => &["vanilla", "native HTTP", "hono"],
+            Language::Js => &["vanilla", "native HTTP", "express", "fastify"],
+            Language::Java => &["vanilla", "spring boot", "jdk http"],
+            Language::Python => &["vanilla", "fastapi", "flask", "stdlib"],
         }
     }
 
@@ -138,7 +138,9 @@ impl ScaffoldSpec {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.frameworks().contains(&self.framework.as_str()),
+            self.frameworks().contains(&self.framework.as_str())
+                || (matches!(self.language, Language::C | Language::Cpp)
+                    && self.framework == "console"),
             "unsupported framework"
         );
         if self.language == Language::Js {
@@ -217,7 +219,7 @@ impl ScaffoldSpec {
             root,
             "README.md",
             &format!(
-                "# {name}\n\n{} starter ({})\n\n## Run\n\n```sh\n{command}\n```\n",
+                "# {name}\n\n{} starter ({})\n\nAdd your application code to the source files, then run:\n\n```sh\n{command}\n```\n",
                 self.language.label(),
                 self.framework
             ),
@@ -226,94 +228,27 @@ impl ScaffoldSpec {
     }
 
     fn go(&self, root: &Path, name: &str) -> Result<String> {
-        let chi = self.framework == "chi";
-        write(
-            root,
-            "go.mod",
-            &format!(
-                "module example.com/{name}\n\ngo 1.22\n{}",
-                if chi {
-                    "\nrequire github.com/go-chi/chi/v5 v5.2.1\n"
-                } else {
-                    ""
-                }
-            ),
-        )?;
-        let router = if chi {
-            "r := chi.NewRouter()\n\tr.Get(\"/health\", health)"
+        let deps = if self.framework == "chi" {
+            "\nrequire github.com/go-chi/chi/v5 v5.2.1\n"
         } else {
-            "r := http.NewServeMux()\n\tr.HandleFunc(\"GET /health\", health)"
+            ""
         };
         write(
             root,
-            "cmd/server/main.go",
-            &format!(
-                r#"package main
-
-import (
-    "log"
-    "net/http"
-    "os"
-    "time"
-    {}
-)
-
-func health(w http.ResponseWriter, r *http.Request) {{
-    w.Header().Set("Content-Type", "application/json")
-    _, _ = w.Write([]byte("{{\"status\":\"ok\"}}"))
-}}
-
-func main() {{
-    {router}
-    port := os.Getenv("PORT")
-    if port == "" {{ port = "8080" }}
-    server := &http.Server{{Addr: "127.0.0.1:" + port, Handler: r, ReadHeaderTimeout: 5 * time.Second}}
-    log.Fatal(server.ListenAndServe())
-}}
-"#,
-                if chi {
-                    "\"github.com/go-chi/chi/v5\""
-                } else {
-                    ""
-                }
-            ),
+            "go.mod",
+            &format!("module example.com/{name}\n\ngo 1.22\n{deps}"),
         )?;
-        Ok("go run ./cmd/server".into())
+        write(root, "cmd/app/main.go", "")?;
+        Ok("go run ./cmd/app".into())
     }
 
     fn rust(&self, root: &Path, name: &str) -> Result<String> {
-        let (deps, source) = if self.framework == "actix-web" {
-            (
-                "actix-web = \"4\"\n",
-                r##"use actix_web::{App, HttpResponse, HttpServer, web};
-
-#[actix_web::main]
-async fn main() -> std::io::Result<()> {
-    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
-    HttpServer::new(|| App::new().route("/health", web::get().to(|| async {
-        HttpResponse::Ok().content_type("application/json").body(r#"{"status":"ok"}"#)
-    })))
-    .bind(format!("127.0.0.1:{port}"))?
-    .run()
-    .await
-}
-"##,
-            )
-        } else {
-            (
-                "axum = \"0.8\"\ntokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"net\"] }\nserde_json = \"1\"\n",
-                r#"use axum::{Json, Router, routing::get};
-use serde_json::json;
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
-    let app = Router::new().route("/health", get(|| async { Json(json!({"status": "ok"})) }));
-    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await?;
-    axum::serve(listener, app).await
-}
-"#,
-            )
+        let deps = match self.framework.as_str() {
+            "actix-web" => "actix-web = \"4\"\n",
+            "axum" => {
+                "axum = \"0.8\"\ntokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"net\"] }\nserde_json = \"1\"\n"
+            }
+            _ => "",
         };
         write(
             root,
@@ -322,35 +257,19 @@ async fn main() -> std::io::Result<()> {
                 "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{deps}"
             ),
         )?;
-        write(root, "src/main.rs", source)?;
+        write(root, "src/main.rs", "")?;
         Ok("cargo run".into())
     }
 
     fn native(&self, root: &Path, name: &str) -> Result<String> {
         let cpp = self.language == Language::Cpp;
-        let (ext, lang, compiler, standard, source) = if cpp {
-            (
-                "cpp",
-                "CXX",
-                "CXX",
-                "20",
-                "#include <iostream>\n\nint main() {\n    std::cout << \"Ready\\n\";\n    return 0;\n}\n",
-            )
+        let (ext, lang, compiler, standard) = if cpp {
+            ("cpp", "CXX", "CXX", "20")
         } else {
-            (
-                "c",
-                "C",
-                "CC",
-                "17",
-                "#include <stdio.h>\n\nint main(void) {\n    puts(\"Ready\");\n    return 0;\n}\n",
-            )
+            ("c", "C", "CC", "17")
         };
         let http = self.framework == "libmicrohttpd";
-        write(
-            root,
-            &format!("src/main.{ext}"),
-            if http { NATIVE_HTTP } else { source },
-        )?;
+        write(root, &format!("src/main.{ext}"), "")?;
         if self.build_tool == "cmake" {
             let library = if http {
                 format!(
@@ -396,41 +315,22 @@ async fn main() -> std::io::Result<()> {
         let ext = if self.typescript { "ts" } else { "js" };
         let deno = self.runtime == "deno";
         let bun = self.runtime == "bun";
-        let port = if deno {
-            "Number(Deno.env.get(\"PORT\") ?? 8080)"
-        } else {
-            "Number(process.env.PORT ?? 8080)"
-        };
         let mut dependencies = serde_json::Map::new();
-        let source = match self.framework.as_str() {
+        match self.framework.as_str() {
             "express" => {
                 dependencies.insert("express".into(), "^5.1.0".into());
-                format!(
-                    "import express from 'express';\nconst app = express();\napp.get('/health', (_req, res) => res.json({{ status: 'ok' }}));\napp.listen({port}, '127.0.0.1');\n"
-                )
             }
             "fastify" => {
                 dependencies.insert("fastify".into(), "^5.0.0".into());
-                format!(
-                    "import Fastify from 'fastify';\nconst app = Fastify({{ logger: true }});\napp.get('/health', async () => ({{ status: 'ok' }}));\nawait app.listen({{ port: {port}, host: '127.0.0.1' }});\n"
-                )
             }
-            "hono" => format!(
-                "import {{ Hono }} from 'npm:hono@^4';\nconst app = new Hono();\napp.get('/health', c => c.json({{ status: 'ok' }}));\nDeno.serve({{ port: {port}, hostname: '127.0.0.1' }}, app.fetch);\n"
-            ),
-            _ if deno => format!(
-                "Deno.serve({{ port: {port}, hostname: '127.0.0.1' }}, request => new URL(request.url).pathname === '/health' ? Response.json({{ status: 'ok' }}) : new Response('Not found', {{ status: 404 }}));\n"
-            ),
-            _ if bun => format!(
-                "Bun.serve({{ port: {port}, hostname: '127.0.0.1', fetch: request => new URL(request.url).pathname === '/health' ? Response.json({{ status: 'ok' }}) : new Response('Not found', {{ status: 404 }}) }});\n"
-            ),
-            _ => format!(
-                "import {{ createServer }} from 'node:http';\ncreateServer((req, res) => {{\n  if (req.url === '/health') {{\n    res.writeHead(200, {{ 'Content-Type': 'application/json' }});\n    res.end(JSON.stringify({{ status: 'ok' }}));\n  }} else {{ res.writeHead(404); res.end(); }}\n}}).listen({port}, '127.0.0.1');\n"
-            ),
-        };
-        write(root, &format!("src/main.{ext}"), &source)?;
+            _ => {}
+        }
+        write(root, &format!("src/main.{ext}"), "")?;
         if deno {
-            let config = serde_json::json!({"tasks":{"start":format!("deno run --allow-net --allow-env=PORT src/main.{ext}"),"check":format!("deno check src/main.{ext}")}});
+            let mut config = serde_json::json!({"tasks":{"start":format!("deno run src/main.{ext}"),"check":format!("deno check src/main.{ext}")}});
+            if self.framework == "hono" {
+                config["imports"] = serde_json::json!({"hono":"npm:hono@^4"});
+            }
             write(root, "deno.json", &serde_json::to_string_pretty(&config)?)?;
             return Ok("deno task start".into());
         }
@@ -489,55 +389,7 @@ async fn main() -> std::io::Result<()> {
 
     fn java(&self, root: &Path, name: &str) -> Result<String> {
         let spring = self.framework == "spring boot";
-        let source = if spring {
-            r#"package app;
-
-import java.util.Map;
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@SpringBootApplication
-@RestController
-public class Main {
-    @GetMapping("/health")
-    public Map<String, String> health() { return Map.of("status", "ok"); }
-    public static void main(String[] args) { SpringApplication.run(Main.class, args); }
-}
-"#
-        } else {
-            r#"package app;
-
-import com.sun.net.httpserver.HttpServer;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executors;
-
-public class Main {
-    public static void main(String[] args) throws Exception {
-        int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-        server.createContext("/health", exchange -> {
-            byte[] body = "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            try (var out = exchange.getResponseBody()) { out.write(body); }
-        });
-        server.setExecutor(Executors.newFixedThreadPool(8));
-        server.start();
-    }
-}
-"#
-        };
-        write(root, "src/main/java/app/Main.java", source)?;
-        if spring {
-            write(
-                root,
-                "src/main/resources/application.properties",
-                "server.address=127.0.0.1\nserver.port=${PORT:8080}\n",
-            )?;
-        }
+        write(root, "src/main/java/app/Main.java", "")?;
         if self.build_tool == "maven" {
             let parent = if spring {
                 "<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>4.2.0</version><relativePath/></parent>"
@@ -590,25 +442,16 @@ public class Main {
     }
 
     fn python(&self, root: &Path) -> Result<String> {
-        let (requirements, source, run) = match self.framework.as_str() {
-            "flask" => (
-                "Flask>=3.1,<4\n",
-                "from flask import Flask\n\napp = Flask(__name__)\n\n@app.get('/health')\ndef health():\n    return {'status': 'ok'}\n",
-                "python -m flask --app app run --host 127.0.0.1",
-            ),
+        let (requirements, run) = match self.framework.as_str() {
+            "flask" => ("Flask>=3.1,<4\n", "python -m flask --app app run"),
             "fastapi" => (
                 "fastapi>=0.115,<1\nuvicorn>=0.34,<1\n",
-                "from fastapi import FastAPI\n\napp = FastAPI()\n\n@app.get('/health')\ndef health():\n    return {'status': 'ok'}\n",
-                "python -m uvicorn app:app --host 127.0.0.1 --port 8080",
+                "python -m uvicorn app:app",
             ),
-            _ => (
-                "",
-                "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path != '/health':\n            self.send_error(404)\n            return\n        self.send_response(200)\n        self.send_header('Content-Type', 'application/json')\n        self.end_headers()\n        self.wfile.write(b'{\"status\":\"ok\"}')\n\nif __name__ == '__main__':\n    ThreadingHTTPServer(('127.0.0.1', 8080), Handler).serve_forever()\n",
-                "python app.py",
-            ),
+            _ => ("", "python app.py"),
         };
         write(root, "requirements.txt", requirements)?;
-        write(root, "app.py", source)?;
+        write(root, "app.py", "")?;
         write(root, "pyproject.toml", "[tool.ruff]\nline-length = 100\n")?;
         Ok(format!("source .venv/bin/activate\n{run}"))
     }
@@ -622,58 +465,3 @@ fn write(root: &Path, relative: &str, contents: &str) -> Result<()> {
     fs::write(path, contents)?;
     Ok(())
 }
-
-const NATIVE_HTTP: &str = r#"#include <arpa/inet.h>
-#include <microhttpd.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
-static volatile sig_atomic_t stopping = 0;
-static void stop(int sig) { (void)sig; stopping = 1; }
-
-static enum MHD_Result handle(void *context, struct MHD_Connection *connection,
-    const char *url, const char *method, const char *version,
-    const char *upload, size_t *size, void **request) {
-    (void)context; (void)version; (void)upload;
-    static char marker;
-    if (*request == NULL) { *request = &marker; return MHD_YES; }
-    if (*size != 0) { *size = 0; return MHD_YES; }
-
-    static char healthy[] = "{\"status\":\"ok\"}";
-    static char missing[] = "{\"error\":\"not found\"}";
-    int ok = strcmp(method, "GET") == 0 && strcmp(url, "/health") == 0;
-    char *body = ok ? healthy : missing;
-    struct MHD_Response *response = MHD_create_response_from_buffer(
-        strlen(body), body, MHD_RESPMEM_PERSISTENT);
-    if (response == NULL) return MHD_NO;
-    MHD_add_response_header(response, "Content-Type", "application/json");
-    enum MHD_Result result = MHD_queue_response(connection,
-        ok ? MHD_HTTP_OK : MHD_HTTP_NOT_FOUND, response);
-    MHD_destroy_response(response);
-    return result;
-}
-
-int main(void) {
-    const char *value = getenv("PORT");
-    long port = value == NULL ? 8080 : strtol(value, NULL, 10);
-    if (port < 1 || port > 65535) return EXIT_FAILURE;
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_port = htons((unsigned short)port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    signal(SIGINT, stop);
-    signal(SIGTERM, stop);
-    struct MHD_Daemon *server = MHD_start_daemon(
-        MHD_USE_INTERNAL_POLLING_THREAD, (unsigned short)port,
-        NULL, NULL, handle, NULL,
-        MHD_OPTION_SOCK_ADDR, (struct sockaddr *)&address,
-        MHD_OPTION_CONNECTION_TIMEOUT, (unsigned int)10, MHD_OPTION_END);
-    if (server == NULL) return EXIT_FAILURE;
-    while (!stopping) sleep(1);
-    MHD_stop_daemon(server);
-    return EXIT_SUCCESS;
-}
-"#;

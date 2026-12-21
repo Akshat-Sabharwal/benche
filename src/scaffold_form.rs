@@ -19,7 +19,6 @@ enum Field {
     Manager,
     Build,
     Install,
-    Submit,
 }
 
 struct Form {
@@ -45,7 +44,7 @@ impl Form {
         if !self.spec.build_tools().is_empty() {
             fields.push(Field::Build);
         }
-        fields.extend([Field::Install, Field::Submit]);
+        fields.push(Field::Install);
         fields
     }
 
@@ -78,7 +77,6 @@ impl Form {
                 }
                 .into(),
             ),
-            Field::Submit => ("", "Create workspace".into()),
         }
     }
 
@@ -123,7 +121,6 @@ impl Form {
                 .into()
             }
             Field::Install => self.install = !self.install,
-            Field::Submit => {}
         }
     }
 
@@ -193,14 +190,7 @@ pub(crate) fn run(
                         Span::styled(indicator, accent),
                         Span::styled(format!("{label:17}"), muted),
                         Span::styled(value, style),
-                        Span::styled(
-                            if selected && *field != Field::Submit {
-                                "  ‹ ›"
-                            } else {
-                                ""
-                            },
-                            muted,
-                        ),
+                        Span::styled(if selected { "  ‹ ›" } else { "" }, muted),
                     ]));
                 }
                 let missing = toolchain::missing(&form.spec);
@@ -218,7 +208,7 @@ pub(crate) fn run(
                     },
                 ));
                 lines.push(Line::styled(
-                    " Tab/↑↓ Navigate   ←→ Choose   Enter Select   Esc Cancel",
+                    " Tab/↑↓ Navigate   ←→ Choose   Enter Create   Esc Cancel",
                     muted,
                 ));
                 let selected_line = form.selected as u16 + 2;
@@ -245,11 +235,10 @@ pub(crate) fn run(
                     KeyCode::Down | KeyCode::Tab => form.move_selection(1),
                     KeyCode::Left => form.change(-1),
                     KeyCode::Right | KeyCode::Char(' ') => form.change(1),
-                    KeyCode::Enter if form.current() == Field::Submit => {
+                    KeyCode::Enter => {
                         submitted = true;
                         break;
                     }
-                    KeyCode::Enter => form.move_selection(1),
                     _ => {}
                 },
                 Event::Mouse(mouse)
@@ -261,10 +250,6 @@ pub(crate) fn run(
                     let row = (mouse.row - origin - 3 + scroll) as usize;
                     if row < form.fields().len() {
                         form.selected = row;
-                        if form.current() == Field::Submit {
-                            submitted = true;
-                            break;
-                        }
                         form.change(1);
                     }
                 }

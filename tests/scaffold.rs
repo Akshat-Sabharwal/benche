@@ -7,17 +7,18 @@ fn built_in_starters_materialize_and_preserve_private_baselines() {
     let engine = Engine::new(Some(temp.path().join("store"))).unwrap();
     let work = temp.path().join("work");
     fs::create_dir(&work).unwrap();
-    for (language, expected) in [
-        (Language::Go, "go.mod"),
-        (Language::Rust, "Cargo.toml"),
-        (Language::C, "CMakeLists.txt"),
-        (Language::Cpp, "src/main.cpp"),
-        (Language::Js, "package.json"),
-        (Language::Java, "pom.xml"),
-        (Language::Python, "requirements.txt"),
+    for (language, expected, source) in [
+        (Language::Go, "go.mod", "cmd/app/main.go"),
+        (Language::Rust, "Cargo.toml", "src/main.rs"),
+        (Language::C, "CMakeLists.txt", "src/main.c"),
+        (Language::Cpp, "CMakeLists.txt", "src/main.cpp"),
+        (Language::Js, "package.json", "src/main.ts"),
+        (Language::Java, "pom.xml", "src/main/java/app/Main.java"),
+        (Language::Python, "requirements.txt", "app.py"),
     ] {
         let name = format!("projects:{}", language.name());
         let spec = ScaffoldSpec::new(language);
+        assert_eq!(spec.framework, "vanilla");
         let info = engine
             .create_scaffold_many(std::slice::from_ref(&name), &spec, vec![], false, &[])
             .unwrap()
@@ -26,6 +27,7 @@ fn built_in_starters_materialize_and_preserve_private_baselines() {
         assert!(!info.adopted_baseline);
         engine.open(&name, &work).unwrap();
         assert!(work.join(expected).is_file(), "{language:?}");
+        assert_eq!(fs::read(work.join(source)).unwrap(), b"", "{language:?}");
         assert!(work.join("README.md").is_file());
         assert!(!work.join("config.benche.yaml").exists());
         let excluded = &spec.exclusions()[0];
@@ -70,6 +72,15 @@ fn javascript_runtime_choices_generate_matching_files() {
                         "src/main.js"
                     })
                     .is_file()
+                );
+                assert_eq!(
+                    fs::read(root.join(if typescript {
+                        "src/main.ts"
+                    } else {
+                        "src/main.js"
+                    }))
+                    .unwrap(),
+                    b""
                 );
                 let config = if runtime == "deno" {
                     "deno.json"

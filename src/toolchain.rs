@@ -410,9 +410,10 @@ pub(crate) fn setup(spec: &ScaffoldSpec, path: &Path, install_missing: bool) -> 
             }
         }
         Language::Js if spec.runtime == "deno" => {
-            // The entrypoint may have been renamed since creation. Use the task
-            // in the generated config instead of assuming its source filename.
             if path.join("deno.json").is_file() {
+                execute("deno", &["install"], path)?;
+                // Preserve dependency resolution for older starters that
+                // declared their imports in source rather than the manifest.
                 execute("deno", &["task", "check"], path)?;
             }
         }
