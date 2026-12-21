@@ -2172,6 +2172,10 @@ mod tests {
         )?;
         execute(&mut app, Operation::Refresh);
         key(&mut app, KeyCode::Home)?;
+        let wide = screen(&mut app, 120, 32);
+        assert!(wide.starts_with('╭') && wide.ends_with('╯'));
+        let (group, first) = (app.geometry.tiles[0].1, app.geometry.tiles[1].1);
+        assert!(group.bottom() + 1 < first.y);
         let board = screen(&mut app, 80, 24);
         assert_eq!(app.geometry.tile_rows, [0..1, 1..4, 4..5]);
         assert!(board.contains("Groups") && board.contains("Workspaces ─"));

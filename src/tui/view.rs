@@ -12,8 +12,19 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
-const GAP: u16 = 2;
 const TILE_HEIGHT: u16 = 4;
+
+fn grid_height(rows: usize, sectioned: bool) -> u16 {
+    rows as u16 * (TILE_HEIGHT + 1) + u16::from(sectioned)
+}
+
+fn column_gap(width: u16) -> u16 {
+    match width {
+        110.. => 4,
+        74.. => 3,
+        _ => 2,
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Geometry {
@@ -74,13 +85,23 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         frame.render_widget(Paragraph::new("Resize terminal or press q to quit"), screen);
         return;
     }
-    let area = screen.inner(Margin {
-        horizontal: if screen.width < 50 { 1 } else { GAP },
-        vertical: u16::from(screen.height >= 24),
-    });
-    let [top, body, bottom] = Layout::vertical([
+    let area = if screen.width >= 50 && screen.height >= 24 {
+        let sides = if screen.width >= 82 { 2 } else { 1 };
+        let vertical = u16::from(screen.height >= 30);
+        let border = panel("", false).padding(Padding::new(sides, sides, vertical, vertical));
+        let inner = border.inner(screen);
+        frame.render_widget(border, screen);
+        inner
+    } else {
+        screen.inner(Margin {
+            horizontal: if screen.width < 50 { 1 } else { 2 },
+            vertical: 0,
+        })
+    };
+    let [top, body, _, bottom] = Layout::vertical([
         Constraint::Length(if area.height >= 15 { 2 } else { 1 }),
         Constraint::Min(2),
+        Constraint::Length(u16::from(area.height >= 24)),
         Constraint::Length(if area.height >= 12 { 2 } else { 1 }),
     ])
     .areas(area);
@@ -92,7 +113,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let show_details = app.zoom || !compact || app.focus == Focus::Details;
     let mut detail = body;
     if show_nav {
-        let columns = ((body.width + GAP) / 26).clamp(1, 6) as usize;
+        let columns = ((body.width + 2) / 26).clamp(1, 6) as usize;
         let groups = rows.partition_point(|row| row.kind == RowKind::Group);
         let split = groups > 0 && groups < rows.len();
         // A partial group row never shares its remaining cells with workspaces.
@@ -121,7 +142,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         } else if count == 0 {
             2
         } else {
-            count as u16 * (TILE_HEIGHT + 1) + heading
+            let required = grid_height(count, groups > 0);
+            // Reserve a divider and eight lines of details before adding padding.
+            let extra = body
+                .height
+                .saturating_sub(required + 9)
+                .min(1 + u16::from(split));
+            required + extra
         };
         let [nav, _, rest] = Layout::vertical([
             Constraint::Length(height),
@@ -318,13 +345,19 @@ fn navigation(
         return;
     }
     let widths = Layout::horizontal(vec![Constraint::Fill(1); columns])
-        .spacing(GAP)
+        .spacing(column_gap(area.width))
         .split(area);
+    let extra = area.height.saturating_sub(grid_height(count, sectioned));
+    let between_sections =
+        u16::from(extra > 0 && sectioned && rows[start].kind != rows[end - 1].kind);
+    let mut y = area.y + 1 + u16::from(extra > between_sections);
     let mut previous = None;
-    for (line, indices) in visible.iter().enumerate() {
+    for indices in visible {
         let kind = rows[indices.start].kind;
-        let y = area.y + 1 + line as u16 * (TILE_HEIGHT + 1);
         if sectioned && previous != Some(kind) {
+            if previous.is_some() {
+                y += between_sections;
+            }
             let label = match kind {
                 RowKind::Group => "Groups",
                 RowKind::Template => "Templates",
@@ -338,18 +371,19 @@ fn navigation(
             frame.render_widget(Paragraph::new(heading), Rect::new(area.x, y, area.width, 1));
         }
         previous = Some(kind);
-        let y = y + u16::from(sectioned);
+        let tile_y = y + u16::from(sectioned);
         for (column, index) in indices.clone().enumerate() {
             let slot = widths[column];
             let rect = Rect::new(
                 slot.x,
-                y,
+                tile_y,
                 slot.width,
-                TILE_HEIGHT.min(area.bottom().saturating_sub(y)),
+                TILE_HEIGHT.min(area.bottom().saturating_sub(tile_y)),
             );
             app.geometry.tiles.push((index, rect));
             tile(frame, rect, &rows[index], app, index == app.nav_selected);
         }
+        y += TILE_HEIGHT + 1;
     }
 }
 
@@ -643,7 +677,7 @@ fn overview(frame: &mut Frame, area: Rect, app: &mut App) {
     };
     if area.width >= 74 && area.height >= 5 {
         let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Fill(1)])
-            .spacing(GAP)
+            .spacing(column_gap(area.width))
             .areas(area);
         let scroll = app.detail_scroll;
         app.detail_scroll = section(frame, left, "Workspace", project, scroll)
