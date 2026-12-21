@@ -61,25 +61,29 @@ pub(crate) fn file_details(
                 (Some(a), Some(b), None) if a == b => "inherited",
                 _ => "modified",
             };
-            let (kind, size, target) = match new.or(excluded).or(old).unwrap() {
-                Entry::Directory { .. } => ("directory", None, None),
-                Entry::File { size, .. } => ("file", Some(*size), None),
-                Entry::Symlink { target } => (
-                    "symlink",
-                    None,
-                    Some(String::from_utf8_lossy(target).into_owned()),
-                ),
-            };
-            FileInfo {
-                path: path.clone(),
-                kind: kind.into(),
-                state: state.into(),
-                size,
-                target,
-            }
+            file_info(path, new.or(excluded).or(old).unwrap(), state)
         })
         .collect()
 }
+pub(crate) fn file_info(path: &str, entry: &Entry, state: &str) -> FileInfo {
+    let (kind, size, target) = match entry {
+        Entry::Directory { .. } => ("directory", None, None),
+        Entry::File { size, .. } => ("file", Some(*size), None),
+        Entry::Symlink { target } => (
+            "symlink",
+            None,
+            Some(String::from_utf8_lossy(target).into_owned()),
+        ),
+    };
+    FileInfo {
+        path: path.to_owned(),
+        kind: kind.into(),
+        state: state.into(),
+        size,
+        target,
+    }
+}
+
 pub(crate) fn history(path: &Path) -> anyhow::Result<Vec<SessionEvent>> {
     let file = match OpenOptions::new()
         .read(true)

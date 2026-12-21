@@ -177,7 +177,19 @@ fn hash_stream(mut input: impl Read, mut output: impl Write) -> Result<(String, 
     Ok((hash.finalize().to_hex().to_string(), size))
 }
 
-fn read_entry(parent: &File, name: &OsStr, relative: &str, mount: u64) -> Result<Entry> {
+#[derive(Clone, Copy)]
+enum Scan {
+    Contents,
+    Metadata,
+}
+
+fn read_entry(
+    parent: &File,
+    name: &OsStr,
+    relative: &str,
+    mount: u64,
+    scan: Scan,
+) -> Result<Entry> {
     let stat = stat_at(parent, name)?;
     let mode = stat.st_mode & 0o7777;
     let kind = stat.st_mode & libc::S_IFMT;
@@ -193,6 +205,11 @@ fn read_entry(parent: &File, name: &OsStr, relative: &str, mount: u64) -> Result
             check_open(&dir, &stat, mount)?;
             Entry::Directory { mode }
         }
+        libc::S_IFREG if matches!(scan, Scan::Metadata) => Entry::File {
+            mode,
+            hash: String::new(),
+            size: stat.st_size.try_into()?,
+        },
         libc::S_IFREG => {
             let file = open_at(parent, name, libc::O_RDONLY | libc::O_NONBLOCK, 0)?;
             check_open(&file, &stat, mount)?;
@@ -218,7 +235,13 @@ fn read_entry(parent: &File, name: &OsStr, relative: &str, mount: u64) -> Result
     Ok(entry)
 }
 
-fn scan_dir(dir: &File, prefix: &str, mount: u64, entries: &mut Manifest) -> Result<()> {
+fn scan_dir(
+    dir: &File,
+    prefix: &str,
+    mount: u64,
+    entries: &mut Manifest,
+    scan: Scan,
+) -> Result<()> {
     let before = dir.metadata()?;
     for child in fs::read_dir(proc_path(dir))? {
         let name = child?.file_name();
@@ -229,13 +252,13 @@ fn scan_dir(dir: &File, prefix: &str, mount: u64, entries: &mut Manifest) -> Res
             format!("{prefix}/{text}")
         };
         valid_relative(&relative)?;
-        let entry =
-            read_entry(dir, &name, &relative, mount).with_context(|| format!("scan {relative}"))?;
+        let entry = read_entry(dir, &name, &relative, mount, scan)
+            .with_context(|| format!("scan {relative}"))?;
         if matches!(entry, Entry::Directory { .. }) {
             let stat = stat_at(dir, &name)?;
             let child_dir = open_at(dir, &name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
             check_open(&child_dir, &stat, mount)?;
-            scan_dir(&child_dir, &relative, mount, entries)?;
+            scan_dir(&child_dir, &relative, mount, entries, scan)?;
             ensure!(
                 same_stat(&stat, &stat_at(dir, &name)?),
                 "directory changed while scanning: {relative}"
@@ -256,7 +279,15 @@ fn scan_dir(dir: &File, prefix: &str, mount: u64, entries: &mut Manifest) -> Res
 
 fn scan_fd(root: &File) -> Result<Manifest> {
     let mut entries = Manifest::new();
-    scan_dir(root, "", mount_id(root)?, &mut entries)?;
+    scan_dir(root, "", mount_id(root)?, &mut entries, Scan::Contents)?;
+    Ok(entries)
+}
+
+/// For display only. Regular files have sizes but no content hashes.
+pub(crate) fn listing(root: &Path) -> Result<Manifest> {
+    let root = root_fd(root)?;
+    let mut entries = Manifest::new();
+    scan_dir(&root, "", mount_id(&root)?, &mut entries, Scan::Metadata)?;
     Ok(entries)
 }
 
@@ -390,7 +421,7 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
         ensure!(identity(root)? == initial, "working directory was replaced");
         let (parent, name) = parent_at(&dir, relative, mount)?;
         ensure!(
-            &read_entry(&parent, &name, relative, mount)? == entry,
+            &read_entry(&parent, &name, relative, mount, Scan::Contents)? == entry,
             "workspace entry changed: {relative}"
         );
         let flags = if matches!(entry, Entry::Directory { .. }) {

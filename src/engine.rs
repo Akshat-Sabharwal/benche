@@ -1824,6 +1824,67 @@ impl Engine {
             .collect()
     }
 
+    /// List only paths present now, with their inclusion policy. Closed
+    /// workspaces contain only the files that survived the last save.
+    pub fn snapshot_files(&self, name: &str) -> Result<Vec<crate::FileInfo>> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        let files = match registry.sessions.get(&instance.id) {
+            Some(session) if matches!(session.phase, Phase::Open) => {
+                self.check_session(session)?;
+                tree::listing(&session.target)?
+            }
+            _ => self.generation(&instance)?.effective,
+        };
+        let included = filtered(
+            &files,
+            &instance.exclusions,
+            &instance.inclusions,
+            instance.template_config,
+        );
+        Ok(files
+            .iter()
+            .map(|(path, entry)| {
+                let state = if included.contains_key(path) {
+                    "included"
+                } else {
+                    "excluded"
+                };
+                inspection::file_info(path, entry, state)
+            })
+            .collect())
+    }
+
+    /// Read HEAD without opening a session. Only Git metadata is restored
+    /// for a closed workspace, inside a private temporary directory.
+    pub fn git_log(&self, name: &str) -> Result<Option<Vec<crate::GitCommit>>> {
+        let lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        if let Some(session) = registry.sessions.get(&instance.id)
+            && matches!(session.phase, Phase::Open)
+        {
+            self.check_session(session)?;
+            if !session.target.join(".git").try_exists()? {
+                return Ok(None);
+            }
+            return crate::git::read(&session.target).map(Some);
+        }
+        let mut git = self.generation(&instance)?.effective;
+        if !git.contains_key(".git") {
+            return Ok(None);
+        }
+        git.retain(|path, _| Path::new(path).starts_with(".git"));
+        let baseline = self.template_manifest(&instance.template_id)?;
+        let temp = tempfile::tempdir()?;
+        tree::materialize(temp.path(), &git, |path, entry| {
+            self.source(&instance, &baseline, path, entry)
+        })?;
+        drop(lock);
+        crate::git::read(temp.path()).map(Some)
+    }
+
     /// Inspect the effective file tree and recent history.
     pub fn inspect_details(&self, name: &str) -> Result<WorkspaceDetails> {
         Ok(self.inspect_many(&[name.to_owned()])?.remove(0))
