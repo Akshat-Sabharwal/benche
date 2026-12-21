@@ -1,0 +1,306 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph},
+};
+
+use crate::palette::{ACCENT, PRIMARY};
+
+pub(crate) enum FieldValue {
+    Text(String),
+    Choice { options: Vec<String>, index: usize },
+    Toggle(bool),
+}
+
+pub(crate) struct Field {
+    pub label: String,
+    pub value: FieldValue,
+}
+
+impl Field {
+    pub fn text(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: FieldValue::Text(value.into()),
+        }
+    }
+    pub fn choice(label: impl Into<String>, options: Vec<String>, index: usize) -> Self {
+        let index = index.min(options.len().saturating_sub(1));
+        Self {
+            label: label.into(),
+            value: FieldValue::Choice { options, index },
+        }
+    }
+    pub fn toggle(label: impl Into<String>, value: bool) -> Self {
+        Self {
+            label: label.into(),
+            value: FieldValue::Toggle(value),
+        }
+    }
+    pub fn as_text(&self) -> &str {
+        match &self.value {
+            FieldValue::Text(value) => value,
+            FieldValue::Choice { options, index } => options.get(*index).map_or("", String::as_str),
+            FieldValue::Toggle(_) => "",
+        }
+    }
+    pub fn as_bool(&self) -> bool {
+        matches!(self.value, FieldValue::Toggle(true))
+    }
+}
+
+pub(crate) enum FormEvent {
+    Continue,
+    Submit,
+    Cancel,
+}
+
+pub(crate) struct Form {
+    pub title: String,
+    pub fields: Vec<Field>,
+    pub selected: usize,
+    pub note: String,
+    cursor: usize,
+}
+
+impl Form {
+    pub fn new(title: impl Into<String>, fields: Vec<Field>, note: impl Into<String>) -> Self {
+        let cursor = fields
+            .first()
+            .map_or(0, |field| field.as_text().chars().count());
+        Self {
+            title: title.into(),
+            fields,
+            selected: 0,
+            note: note.into(),
+            cursor,
+        }
+    }
+    pub fn handle_key(&mut self, key: KeyEvent) -> FormEvent {
+        match key.code {
+            KeyCode::Esc => return FormEvent::Cancel,
+            KeyCode::Enter => return FormEvent::Submit,
+            KeyCode::Tab | KeyCode::Down => {
+                if !self.fields.is_empty() {
+                    self.select((self.selected + 1) % self.fields.len());
+                }
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                if !self.fields.is_empty() {
+                    self.select((self.selected + self.fields.len() - 1) % self.fields.len());
+                }
+            }
+            KeyCode::Left | KeyCode::Right => {
+                if let Some(field) = self.fields.get_mut(self.selected) {
+                    match &mut field.value {
+                        FieldValue::Choice { options, index } if !options.is_empty() => {
+                            *index = if key.code == KeyCode::Right {
+                                (*index + 1) % options.len()
+                            } else {
+                                (*index + options.len() - 1) % options.len()
+                            };
+                        }
+                        FieldValue::Toggle(value) => *value = !*value,
+                        FieldValue::Text(value) => {
+                            self.cursor = if key.code == KeyCode::Right {
+                                (self.cursor + 1).min(value.chars().count())
+                            } else {
+                                self.cursor.saturating_sub(1)
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(Field {
+                    value: FieldValue::Text(value),
+                    ..
+                }) = self.fields.get_mut(self.selected)
+                {
+                    value.clear();
+                    self.cursor = 0;
+                }
+            }
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => {
+                self.cursor = self
+                    .fields
+                    .get(self.selected)
+                    .map_or(0, |field| field.as_text().chars().count())
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                if let Some(Field {
+                    value: FieldValue::Text(value),
+                    ..
+                }) = self.fields.get_mut(self.selected)
+                {
+                    if key.code == KeyCode::Backspace && self.cursor > 0 {
+                        self.cursor = self.cursor.saturating_sub(1);
+                        if let Some((index, _)) = value.char_indices().nth(self.cursor) {
+                            value.remove(index);
+                        }
+                    } else if key.code == KeyCode::Delete
+                        && let Some((index, _)) = value.char_indices().nth(self.cursor)
+                    {
+                        value.remove(index);
+                    }
+                }
+            }
+            KeyCode::Char(ch)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let Some(Field {
+                    value: FieldValue::Text(value),
+                    ..
+                }) = self.fields.get_mut(self.selected)
+                {
+                    let index = value
+                        .char_indices()
+                        .nth(self.cursor)
+                        .map_or(value.len(), |(index, _)| index);
+                    value.insert(index, ch);
+                    self.cursor += 1;
+                } else if ch == ' '
+                    && let Some(Field {
+                        value: FieldValue::Toggle(value),
+                        ..
+                    }) = self.fields.get_mut(self.selected)
+                {
+                    *value = !*value;
+                }
+            }
+            _ => {}
+        }
+        FormEvent::Continue
+    }
+    fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.cursor = self
+            .fields
+            .get(index)
+            .map_or(0, |field| field.as_text().chars().count());
+    }
+    pub fn paste(&mut self, text: &str) {
+        if let Some(Field {
+            value: FieldValue::Text(value),
+            ..
+        }) = self.fields.get_mut(self.selected)
+        {
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            let index = value
+                .char_indices()
+                .nth(self.cursor)
+                .map_or(value.len(), |(index, _)| index);
+            value.insert_str(index, &text);
+            self.cursor += text.chars().count();
+        }
+    }
+    pub fn click(&mut self, modal: Rect, row: u16) {
+        let inner_height = modal.height.saturating_sub(2);
+        let reserved = if inner_height >= 3 { 2 } else { 0 };
+        let visible = usize::from(inner_height.saturating_sub(reserved));
+        let start = self.selected.saturating_add(1).saturating_sub(visible);
+        if row > modal.y && row < modal.y + 1 + visible as u16 {
+            let index = start + usize::from(row - modal.y - 1);
+            if index < self.fields.len() {
+                self.select(index);
+            }
+        }
+    }
+    pub fn render(&self, frame: &mut Frame, area: Rect) -> Rect {
+        let width = area.width.min(70);
+        let height = area
+            .height
+            .min((self.fields.len() as u16).saturating_add(6));
+        let modal = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        frame.render_widget(Clear, modal);
+        let block = Block::default()
+            .title(format!(" {} ", self.title))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(PRIMARY.tui()));
+        let inner = block.inner(modal);
+        frame.render_widget(block, modal);
+        if inner.width == 0 || inner.height == 0 {
+            return modal;
+        }
+        let reserved = if inner.height >= 3 { 2 } else { 0 };
+        let visible = inner.height.saturating_sub(reserved) as usize;
+        let start = self.selected.saturating_add(1).saturating_sub(visible);
+        let label_width = self
+            .fields
+            .iter()
+            .map(|field| field.label.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min((inner.width / 2) as usize);
+        let lines: Vec<_> = self
+            .fields
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .map(|(i, field)| {
+                let value = match &field.value {
+                    FieldValue::Text(value) if i == self.selected => {
+                        let mut display = crate::output::safe(value);
+                        let index = display
+                            .char_indices()
+                            .nth(self.cursor)
+                            .map_or(display.len(), |(index, _)| index);
+                        display.insert(index, '▏');
+                        display
+                    }
+                    FieldValue::Text(value) => crate::output::safe(value),
+                    FieldValue::Choice { options, index } => {
+                        format!("‹ {} ›", options.get(*index).map_or("", String::as_str))
+                    }
+                    FieldValue::Toggle(value) => if *value { "[x]" } else { "[ ]" }.to_owned(),
+                };
+                let style = if i == self.selected {
+                    Style::default()
+                        .fg(ACCENT.tui())
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                Line::from(vec![
+                    Span::styled(if i == self.selected { " › " } else { "   " }, style),
+                    Span::styled(
+                        format!(
+                            "{:label_width$}  ",
+                            field.label.chars().take(label_width).collect::<String>()
+                        ),
+                        Style::default().add_modifier(Modifier::DIM),
+                    ),
+                    Span::styled(value, style),
+                ])
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect::new(inner.x, inner.y, inner.width, visible as u16),
+        );
+        if reserved > 0 {
+            frame.render_widget(
+                Paragraph::new(self.note.as_str()),
+                Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(" Tab/↑↓ move   ←→ choose   Enter submit   Esc cancel"),
+                Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+            );
+        }
+        modal
+    }
+}

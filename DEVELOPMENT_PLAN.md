@@ -59,7 +59,7 @@ Run the full acceptance suite against isolated temporary data stores and working
 
 ### 5. Project scaffolding
 
-Provide interactive forms for backend project options and built-in starters for Go, Rust, C, C++, JavaScript/TypeScript, Java and Python. Capture generated projects as private templates and recreate excluded dependencies when opening scaffolded workspaces.
+Provide interactive forms for language project options and built-in starters for Go, Rust, C, C++, JavaScript/TypeScript, Java and Python. Capture generated projects as private templates and recreate excluded dependencies when opening scaffolded workspaces.
 
 ## Engineering and Git workflow
 

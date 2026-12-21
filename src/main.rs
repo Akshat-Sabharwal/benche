@@ -4,6 +4,7 @@ mod output;
 mod palette;
 mod scaffold_form;
 mod toolchain;
+mod tui;
 mod workspace_tree;
 
 use anyhow::{Context, Result, ensure};
@@ -29,7 +30,7 @@ struct Cli {
     #[arg(long, global = true, value_hint = ValueHint::DirPath)]
     data_dir: Option<PathBuf>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -59,7 +60,7 @@ enum Command {
         #[arg(long)]
         install_tools: bool,
     },
-    /// Configure a built-in backend project using an interactive form and open it.
+    /// Configure a new language project using an interactive form.
     Scaffold {
         name: String,
         /// Select a language before entering the form.
@@ -379,9 +380,12 @@ fn run() -> Result<()> {
         .completer("benche")
         .complete();
     let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        return tui::run(cli.data_dir);
+    };
     if let Command::Config {
         command: ConfigCommand::Storage { path },
-    } = &cli.command
+    } = &command
     {
         anyhow::ensure!(
             cli.data_dir.is_none(),
@@ -400,7 +404,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let engine = Engine::new(cli.data_dir)?;
-    match cli.command {
+    match command {
         Command::Create {
             names,
             template,

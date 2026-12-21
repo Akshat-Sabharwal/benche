@@ -1,10 +1,10 @@
 # Benche
 
-Benche lets you create, save and switch between development projects in the same directory. It includes configurable backend starters and reusable templates.
+Benche lets you create, save and switch between development projects in the same directory. It includes configurable language starters and reusable templates.
 
 ## Install
 
-Download the [Linux x86-64 executable](https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64).
+Download the first release [Linux x86-64 executable](https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64).
 
 ```sh
 curl -fL https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64 -o benche-linux-x86_64
@@ -13,7 +13,19 @@ install -m 755 benche-linux-x86_64 ~/.local/bin/benche
 benche --version
 ```
 
-Ensure `~/.local/bin` is on your PATH. To build from source, run `cargo install --path .`.
+Ensure `~/.local/bin` is on your PATH. The dashboard is available on the `tui` branch. Install that version from source with `cargo install --path .`.
+
+## Dashboard
+
+Run `benche` to open the terminal dashboard. Use `1`, `2` and `3` to switch between workspaces, templates and settings. Navigate with the arrow keys, Enter and Tab.
+
+- `Ctrl+P` opens the searchable action palette.
+- `/` searches, `f` filters by workspace state, and `v` toggles the flat list.
+- Space selects multiple workspaces or a namespace; use actions on the selection.
+- `i` opens the expandable file tree, `x` hides or shows excluded files, and `z` filters changes.
+- `?` opens shortcuts, F5 refreshes, and `q` returns to the shell.
+
+The action palette includes scaffold forms, batch operations, template management, recovery and storage settings.
 
 ## Create and switch workspaces
 
@@ -42,18 +54,18 @@ benche create api --template builtin:go
 benche scaffold web --language js
 ```
 
-`create --template` uses the starter's default settings. `scaffold` opens a form to choose the language, framework and tools.
+`create --template` uses the starter's default settings (vanilla). `scaffold` opens a form to choose the language, framework and tools.
 
 | Language | Options |
 |---|---|
-| Go | net/http, Chi |
-| Rust | Axum, Actix Web |
-| C / C++ | Console, libmicrohttpd, Make, CMake |
-| JS / TS | Node.js, Bun, Deno, Express, Fastify, Hono, native HTTP |
-| Java | Spring Boot, JDK HTTP, Maven, Gradle |
-| Python | FastAPI, Flask, standard library HTTP |
+| Go | Vanilla, net/http, Chi |
+| Rust | Vanilla, Axum, Actix Web |
+| C / C++ | Vanilla, libmicrohttpd, Make, CMake |
+| JS | Vanilla, Node.js, Bun, Deno, JavaScript or TypeScript, optional frameworks |
+| Java | Vanilla, Spring Boot, JDK HTTP, Maven, Gradle |
+| Python | Vanilla, FastAPI, Flask, standard library |
 
-Navigate the form with Tab or arrow keys, use Enter to submit, and Esc to cancel. It offers installation of missing tools. Node.js defaults to pnpm, and Python uses a local virtual environment.
+The default framework is vanilla. Starters generate structure, manifests and empty source files. Navigate the form with Tab or arrow keys, use Enter to create the workspace, and Esc to cancel. It offers installation of missing tools. Node.js defaults to pnpm, and Python uses a local virtual environment.
 
 Use `--install-tools` to install missing tools outside the form. Dependency directories and build caches are excluded from saved snapshots. Benche prepares the environment on open. Retry a failed setup with `benche setup --install-tools`.
 

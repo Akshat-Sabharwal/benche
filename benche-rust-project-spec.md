@@ -14,7 +14,7 @@ Benche is a developer convenience tool, not a container runtime, virtual machine
 
 - One Rust executable, `benche`, containing the workspace engine, CLI and graphical terminal interface.
 - Local delta-based storage and a small persistent registry.
-- Built-in backend project starters with interactive configuration and managed toolchain setup.
+- Built-in language project starters with interactive configuration and managed toolchain setup.
 - Linux-first support; no daemon, database server, mandatory elevated privileges, or custom filesystem.
 
 The product should remain comparable to ordinary developer CLI tools in operational simplicity. Do not promise a particular binary size or latency before measuring it.
@@ -49,7 +49,7 @@ benche close
 # Discards its files and removes the instance.
 ```
 
-Switch directly between workspaces with benche switch <name>. Create a configured backend project with benche scaffold <name> or benche create <name> --template builtin:js.
+Switch directly between workspaces with benche switch <name>. Create a configured language project with benche scaffold <name> or benche create <name> --template builtin:js.
 
 ## Semantic organization
 
@@ -202,7 +202,7 @@ A closed snapshot is local workspace storage, not an independent backup. There i
 
 ## Built-in project scaffolding
 
-Built-in starters cover Go, Rust, C++, C, JavaScript/TypeScript, Java and Python. The inline form selects language-specific frameworks, runtimes, package managers and build tools. A private immutable baseline records the scaffold choices, and environment setup runs in the final working directory. Generated dependencies, caches and build outputs are excluded from snapshots. Python virtual environments are created locally on every open. Missing toolchains can be installed using host package management or official installers.
+Built-in starters default to vanilla, generate empty source files and configure the selected tooling. They cover Go, Rust, C++, C, JavaScript/TypeScript, Java and Python. The inline form selects language-specific frameworks, runtimes, package managers and build tools. A private immutable baseline records the scaffold choices, and environment setup runs in the final working directory. Generated dependencies, caches and build outputs are excluded from snapshots. Python virtual environments are created locally on every open. Missing toolchains can be installed using host package management or official installers.
 
 ## CLI contract
 
@@ -223,7 +223,7 @@ benche template add <name> <src-dir> [--exclude <path>]... [--package-manager <n
 benche template create <name>
 benche template ls
 benche template rm <name-or-revision>
-benche tui
+benche
 ```
 
 Semantics:

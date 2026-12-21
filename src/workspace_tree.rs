@@ -24,6 +24,7 @@ pub(crate) struct WorkspaceTree<'a> {
 pub(crate) struct WorkspaceRow<'a, 'b> {
     pub node: &'a Namespace<'b>,
     pub depth: usize,
+    pub path: String,
     pub is_container: bool,
 }
 
@@ -77,10 +78,16 @@ impl<'a> WorkspaceTree<'a> {
         fn visit<'a, 'b>(
             nodes: &'a BTreeMap<String, Namespace<'b>>,
             depth: usize,
+            parent: &str,
             expand_all: bool,
             rows: &mut Vec<WorkspaceRow<'a, 'b>>,
         ) {
             for node in nodes.values() {
+                let path = if parent.is_empty() {
+                    node.label.clone()
+                } else {
+                    format!("{parent}:{}", node.label)
+                };
                 // Older registries may contain a leaf and namespace of the same
                 // name. Keep the actual workspace and inferred group separate
                 // until the user resolves the conflict by renaming a workspace.
@@ -88,6 +95,7 @@ impl<'a> WorkspaceTree<'a> {
                     rows.push(WorkspaceRow {
                         node,
                         depth,
+                        path: path.clone(),
                         is_container: false,
                     });
                 }
@@ -95,16 +103,17 @@ impl<'a> WorkspaceTree<'a> {
                     rows.push(WorkspaceRow {
                         node,
                         depth,
+                        path: path.clone(),
                         is_container: true,
                     });
                     if expand_all {
-                        visit(&node.children, depth + 1, expand_all, rows);
+                        visit(&node.children, depth + 1, &path, expand_all, rows);
                     }
                 }
             }
         }
         let mut result = Vec::new();
-        visit(&self.roots, 0, expand_all, &mut result);
+        visit(&self.roots, 0, "", expand_all, &mut result);
         result
     }
 }
