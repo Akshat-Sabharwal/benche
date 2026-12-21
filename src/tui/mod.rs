@@ -253,7 +253,7 @@ enum Dialog {
         prompt: String,
         operation: Operation,
     },
-    Help,
+    Help(u16),
 }
 
 struct App {
@@ -280,7 +280,6 @@ struct App {
     search: String,
     searching: bool,
     hide_excluded: bool,
-    zoom: bool,
     selected_at: Instant,
     snapshot_files: Option<Result<SnapshotTree>>,
     workspace_log: Option<Result<WorkspaceLog>>,
@@ -327,7 +326,6 @@ impl App {
             search: String::new(),
             searching: false,
             hide_excluded: false,
-            zoom: false,
             selected_at: Instant::now(),
             snapshot_files: None,
             workspace_log: None,
@@ -385,7 +383,8 @@ impl App {
                         .collect()
                 } else {
                     let tree = WorkspaceTree::new(&self.snapshot.workspaces, self.scope.as_deref());
-                    tree.rows(false)
+                    let mut rows: Vec<_> = tree
+                        .rows(false)
                         .into_iter()
                         .map(|row| {
                             if let Some(info) = row.workspace() {
@@ -408,12 +407,24 @@ impl App {
                                 }
                             }
                         })
-                        .collect()
+                        .collect();
+                    rows.sort_by_key(|row| row.kind != RowKind::Group);
+                    rows
                 }
             }
             Page::Templates => {
                 let mut rows = Vec::new();
                 if self.builtins {
+                    if matches("empty workspace") {
+                        rows.push(NavRow {
+                            key: "empty".into(),
+                            label: "Empty workspace".into(),
+                            kind: RowKind::Builtin,
+                            state: "Built-in".into(),
+                            bytes: 0,
+                            marked: false,
+                        });
+                    }
                     for language in Language::ALL {
                         let key = format!("builtin:{}", language.name());
                         if matches(&key) || matches(language.label()) {
@@ -537,7 +548,6 @@ impl App {
         self.nav_scroll = 0;
         self.search.clear();
         self.searching = false;
-        self.zoom = false;
         self.focus = Focus::Navigation;
         self.reset_details_position();
     }
@@ -607,6 +617,7 @@ impl App {
 
     fn select_workspace(&mut self, name: &str) {
         self.page = Page::Workspaces;
+        self.browse();
         self.search.clear();
         self.filter = Filter::All;
         self.scope = parent_group(name);
@@ -640,9 +651,9 @@ impl App {
     }
 
     fn change_page(&mut self, page: Page) {
+        self.browse();
         if self.page != page {
             self.page = page;
-            self.zoom = false;
             self.nav_selected = 0;
             self.nav_scroll = 0;
             self.focus = Focus::Navigation;
@@ -653,13 +664,25 @@ impl App {
     }
 
     fn move_grid(&mut self, down: bool) {
-        let columns = self.geometry.columns.max(1);
-        let row = self.nav_selected / columns;
-        if down && (row + 1) * columns < self.rows().len() {
-            self.move_nav(columns as isize);
-        } else if !down && row > 0 {
-            self.move_nav(-(columns as isize));
-        }
+        let bands = &self.geometry.bands;
+        let Some(row) = bands
+            .iter()
+            .position(|band| band.contains(&self.nav_selected))
+        else {
+            return;
+        };
+        let Some(target) = bands.get(if down { row + 1 } else { row.saturating_sub(1) }) else {
+            return;
+        };
+        let col = self.nav_selected - bands[row].start;
+        let index = (target.start + col).min(target.end - 1);
+        self.move_nav(index as isize - self.nav_selected as isize);
+    }
+
+    fn browse(&mut self) {
+        self.focus = Focus::Navigation;
+        self.tab = DetailTab::Overview;
+        self.detail_scroll = 0;
     }
 
     fn move_nav(&mut self, amount: isize) {
@@ -674,6 +697,7 @@ impl App {
     }
 
     fn enter_group(&mut self, key: &str) {
+        self.browse();
         let scope = Some(key.trim_end_matches('/').to_owned());
         if self.page == Page::Templates {
             self.template_scope = scope;
@@ -756,7 +780,7 @@ impl App {
                 .children(&file.path)
                 .iter()
                 .any(|child| visible(&child));
-            let elbow = if last { "└─" } else { "├─" };
+            let elbow = if last { "└─ " } else { "├─ " };
             rows.push((file, format!("{prefix}{elbow}"), branch));
             if branch && self.expanded_files.contains(&file.path) {
                 let guide = if last { "   " } else { "│  " };
@@ -802,6 +826,13 @@ impl App {
     }
 
     fn change_tab(&mut self, tab: DetailTab) {
+        if tab == DetailTab::Log
+            && self.tab != tab
+            && self.selected_workspace().is_some_and(|w| w.state == "open")
+        {
+            self.workspace_log = None;
+        }
+        self.searching = false;
         self.tab = tab;
         self.detail_scroll = 0;
         self.focus = Focus::Details;
@@ -1037,7 +1068,7 @@ impl App {
             }
             Action::Recover => return Ok(Some(Operation::Recover)),
             Action::Refresh => return Ok(Some(Operation::Refresh)),
-            Action::Help => self.dialog = Some(Dialog::Help),
+            Action::Help => self.dialog = Some(Dialog::Help(0)),
         }
         Ok(None)
     }
@@ -1319,10 +1350,21 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('n') => self.notify("Cancelled", false),
                 _ => self.dialog = Some(Dialog::Confirm { prompt, operation }),
             },
-            Dialog::Help => {
-                if !matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter) {
-                    self.dialog = Some(Dialog::Help);
+            Dialog::Help(mut scroll) => {
+                let page = self.geometry.modal.height.saturating_sub(4).max(1);
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q') => {
+                        return Ok(None);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(page),
+                    KeyCode::PageDown => scroll = scroll.saturating_add(page),
+                    KeyCode::Home => scroll = 0,
+                    KeyCode::End => scroll = self.geometry.help_limit,
+                    _ => {}
                 }
+                self.dialog = Some(Dialog::Help(scroll.min(self.geometry.help_limit)));
             }
         }
         Ok(None)
@@ -1397,21 +1439,18 @@ impl App {
             KeyCode::Char('1') => self.change_page(Page::Workspaces),
             KeyCode::Char('2') => self.change_page(Page::Templates),
             KeyCode::Char('3') => self.change_page(Page::Settings),
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.zoom = false;
-                self.focus = if self.focus == Focus::Navigation {
-                    Focus::Details
-                } else {
-                    Focus::Navigation
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('z') => {
+                if self.focus == Focus::Details {
+                    self.browse();
+                } else if self.selected_row().is_some() {
+                    self.focus = Focus::Details;
                 }
             }
             KeyCode::Char('/') => {
-                self.zoom = false;
                 self.searching = true;
-                self.focus = Focus::Navigation;
+                self.browse();
             }
-            KeyCode::Esc if self.zoom => self.zoom = false,
-            KeyCode::Esc if self.focus == Focus::Details => self.focus = Focus::Navigation,
+            KeyCode::Esc if self.focus == Focus::Details => self.browse(),
             KeyCode::Esc => {
                 self.search.clear();
                 self.marked.clear();
@@ -1422,17 +1461,24 @@ impl App {
             KeyCode::Char('f')
                 if self.page == Page::Workspaces && !self.snapshot.workspaces.is_empty() =>
             {
-                self.zoom = false;
-                self.focus = Focus::Navigation;
+                self.browse();
                 self.filter = self.filter.next();
                 self.restore_selection(None);
             }
             KeyCode::Char('v') if self.page == Page::Workspaces => {
                 let key = self.selected_row().map(|row| row.key);
+                self.browse();
                 self.flat = !self.flat;
                 self.restore_selection(key.as_deref());
             }
-            KeyCode::Char(' ') if self.focus == Focus::Navigation => self.toggle_mark(),
+            KeyCode::Char(' ')
+                if self.focus == Focus::Navigation
+                    || self
+                        .selected_row()
+                        .is_some_and(|row| row.kind == RowKind::Group) =>
+            {
+                self.toggle_mark()
+            }
             KeyCode::Up | KeyCode::Down if self.focus == Focus::Navigation => {
                 self.move_grid(key.code == KeyCode::Down);
             }
@@ -1480,7 +1526,15 @@ impl App {
             {
                 self.toggle_file()
             }
-            KeyCode::Enter if self.focus == Focus::Navigation => {
+            KeyCode::Enter
+                if self.focus == Focus::Navigation
+                    || self.selected_row().is_some_and(|row| {
+                        matches!(
+                            row.kind,
+                            RowKind::Setting | RowKind::Start(_) | RowKind::Group
+                        )
+                    }) =>
+            {
                 if let Some(row) = self.selected_row() {
                     match row.kind {
                         RowKind::Start(action) => return self.activate(action),
@@ -1514,12 +1568,8 @@ impl App {
             KeyCode::Char('l') if self.selected_workspace().is_some() => {
                 self.change_tab(DetailTab::Log)
             }
-            KeyCode::Char('z') if self.selected_row().is_some() => {
-                self.zoom = !self.zoom;
-                self.focus = Focus::Details;
-            }
             KeyCode::F(5) => return self.activate(Action::Refresh),
-            KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
+            KeyCode::Char('?') => self.dialog = Some(Dialog::Help(0)),
             KeyCode::Char(ch) => {
                 if let Some(action) = Action::ALL.into_iter().find(|action| {
                     action.matches_page(self.page) && action.shortcut() == ch.to_string()
@@ -1541,6 +1591,19 @@ impl App {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> Result<Option<Operation>> {
         let point = (mouse.column, mouse.row);
+        if let Some(Dialog::Help(scroll)) = &mut self.dialog {
+            match mouse.kind {
+                MouseEventKind::ScrollDown => {
+                    *scroll = scroll.saturating_add(3).min(self.geometry.help_limit)
+                }
+                MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(3),
+                MouseEventKind::Down(MouseButton::Left) if !inside(self.geometry.modal, point) => {
+                    self.dialog = None
+                }
+                _ => {}
+            }
+            return Ok(None);
+        }
         if let Some(Dialog::Form { form, .. }) = &mut self.dialog {
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && inside(self.geometry.modal, point)
@@ -1584,6 +1647,17 @@ impl App {
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(&(key, _)) = self
+                    .geometry
+                    .shortcuts
+                    .iter()
+                    .find(|(_, area)| inside(*area, point))
+                {
+                    if self.searching && !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                        self.searching = false;
+                    }
+                    return self.handle_key(key);
+                }
                 for &(page, area) in &self.geometry.pages {
                     if inside(area, point) {
                         self.change_page(page);
@@ -1599,17 +1673,21 @@ impl App {
                     .iter()
                     .find(|(_, rect)| inside(*rect, point))
                 {
-                    if self.nav_selected != index {
+                    let already_selected = self.nav_selected == index;
+                    if !already_selected {
                         self.nav_selected = index;
                         self.reset_details_position();
                     }
                     self.focus = Focus::Navigation;
+                    self.searching = false;
                     if let Some(row) = self.selected_row() {
                         if mouse.modifiers.contains(KeyModifiers::CONTROL) {
                             self.toggle_mark();
                         } else if row.kind == RowKind::Group {
                             self.enter_group(&row.key);
-                        } else if matches!(row.kind, RowKind::Setting | RowKind::Start(_)) {
+                        } else if already_selected
+                            || matches!(row.kind, RowKind::Setting | RowKind::Start(_))
+                        {
                             return self
                                 .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                         }
@@ -1623,6 +1701,7 @@ impl App {
                         self.toggle_file();
                     }
                 } else if inside(self.geometry.content, point) {
+                    self.searching = false;
                     self.focus = Focus::Details;
                 } else {
                     for &(tab, area) in &self.geometry.tabs {
@@ -1643,8 +1722,11 @@ impl App {
                     self.focus = Focus::Navigation;
                     self.move_grid(delta > 0);
                 } else if inside(self.geometry.content, point) {
-                    self.focus = Focus::Details;
-                    self.move_detail(delta * 3);
+                    if self.focus == Focus::Navigation {
+                        self.move_grid(delta > 0);
+                    } else {
+                        self.move_detail(delta * 3);
+                    }
                 }
             }
             _ => {}
@@ -2168,16 +2250,27 @@ mod tests {
         assert!(board.contains("group/"));
         assert!(!board.contains("group:a"));
         key(&mut app, KeyCode::Down)?;
-        assert_eq!(app.selected_row().unwrap().key, "last");
+        assert_eq!(app.selected_row().unwrap().key, "alpha");
         screen(&mut app, 80, 24);
-        assert_eq!(app.geometry.tiles[0].0, 3);
+        key(&mut app, KeyCode::Down)?;
+        assert_eq!(app.selected_row().unwrap().key, "omega");
+        screen(&mut app, 80, 24);
+        assert!(
+            app.geometry
+                .tiles
+                .iter()
+                .any(|(index, _)| *index == app.nav_selected)
+        );
+        key(&mut app, KeyCode::Up)?;
         key(&mut app, KeyCode::Up)?;
         screen(&mut app, 80, 24);
-        let group = app.geometry.tiles[2].1;
+        let group = app.geometry.tiles[0].1;
         click(&mut app, group);
-        assert_eq!(app.selected_workspace().unwrap().name, "group:a");
+        assert_eq!(app.selected_row().unwrap().key, "group:sub/");
         assert_eq!(app.rows().len(), 2);
         key(&mut app, KeyCode::Right)?;
+        assert_eq!(app.selected_workspace().unwrap().name, "group:a");
+        key(&mut app, KeyCode::Left)?;
         key(&mut app, KeyCode::Enter)?;
         assert_eq!(app.selected_workspace().unwrap().name, "group:sub:x");
         key(&mut app, KeyCode::Backspace)?;
@@ -2205,7 +2298,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_isolate_git_and_files_and_zoom_keeps_selection() -> Result<()> {
+    fn inspector_tabs_keep_file_selection() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let target = temp.path().join("project");
         std::fs::create_dir(&target)?;
@@ -2229,7 +2322,7 @@ mod tests {
         click(&mut app, tab);
         execute(&mut app, Operation::Inspect("demo".into()));
         let files = screen(&mut app, 80, 24);
-        assert!(files.contains("│  └─  lib.rs") && files.contains("└─  cache"));
+        assert!(files.contains("│  └─   lib.rs") && files.contains("└─   cache"));
         assert!(files.contains("Grey = excluded") && !files.contains("✓") && !files.contains("×"));
         assert!(!files.contains("Changes only"));
         let first_row = Rect {
@@ -2243,7 +2336,6 @@ mod tests {
         let hidden = screen(&mut app, 80, 24);
         assert!(!hidden.contains("cache") && hidden.contains("lib.rs"));
         key(&mut app, KeyCode::Down)?;
-        key(&mut app, KeyCode::Char('z'))?;
         screen(&mut app, 80, 24);
         assert!(app.geometry.tiles.is_empty() && app.file_selected == 1);
         key(&mut app, KeyCode::Right)?;
