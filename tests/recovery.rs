@@ -112,6 +112,11 @@ fn recovery_and_git_history() {
     run(&data, root, &["recover"]);
     assert_eq!(fs::read(work.join("file")).unwrap(), b"one");
     git(&work, &["log", "-1", "--oneline"]);
+    // A complete tree can be left behind before its opening session is published.
+    phase(&data, id, json!({"state":"opening"}));
+    run(&data, root, &["recover"]);
+    assert_eq!(state(&data, id)["state"], "open");
+    assert_eq!(fs::read(work.join("file")).unwrap(), b"one");
     phase(&data, id, json!({"state":"cleaning","expected":expected}));
     fs::write(work.join("file"), b"changed").unwrap();
     let out = fail(&data, root, &["recover"]);

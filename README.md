@@ -4,7 +4,7 @@ Benche lets you create, save and switch between development projects in the same
 
 ## Install
 
-Download the first release [Linux x86-64 executable](https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64).
+Download the latest [Linux x86-64 executable](https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64).
 
 ```sh
 curl -fL https://github.com/Akshat-Sabharwal/benche/releases/latest/download/benche-linux-x86_64 -o benche-linux-x86_64
@@ -13,7 +13,7 @@ install -m 755 benche-linux-x86_64 ~/.local/bin/benche
 benche --version
 ```
 
-Ensure `~/.local/bin` is on your PATH. The dashboard is available on the `tui` branch. Install that version from source with `cargo install --path .`.
+Ensure `~/.local/bin` is on your PATH. To build from source, use `cargo install --path .`. See the [changelog](CHANGELOG.md) for release history.
 
 ## Dashboard
 

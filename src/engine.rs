@@ -1047,7 +1047,7 @@ impl Engine {
         if let Some(session) = adopted_session {
             self.log(&instance.id, "adopt", &session.target.display().to_string())?;
         } else if let Some(target) = target {
-            self.open_locked(registry, &instance, target)?;
+            return self.open_locked(registry, name, &instance, target);
         }
         self.info(registry, name, &instance)
     }
@@ -1159,21 +1159,26 @@ impl Engine {
             Ok(self.blobs(&instance.id).join(hash))
         }
     }
-    fn materialize(&self, instance: &Instance, session: &Session) -> Result<()> {
+    fn materialize(
+        &self,
+        instance: &Instance,
+        session: &Session,
+        manifest: &Manifest,
+        baseline: &Manifest,
+    ) -> Result<()> {
         self.check_session(session)?;
-        let manifest = self.generation(instance)?.effective;
-        let baseline = self.template_manifest(&instance.template_id)?;
-        tree::materialize(&session.target, &manifest, |path, entry| {
-            self.source(instance, &baseline, path, entry)
+        tree::materialize(&session.target, manifest, |path, entry| {
+            self.source(instance, baseline, path, entry)
         })?;
         self.check_session(session)
     }
     fn open_locked(
         &self,
         registry: &mut Registry,
+        name: &str,
         instance: &Instance,
         target: PathBuf,
-    ) -> Result<()> {
+    ) -> Result<InstanceInfo> {
         ensure!(
             !registry.sessions.contains_key(&instance.id),
             "instance already has an active session"
@@ -1191,14 +1196,25 @@ impl Engine {
             .sessions
             .insert(instance.id.clone(), session.clone());
         self.save_registry(registry)?;
-        self.materialize(instance, &session)?;
+        let manifest = self.generation(instance)?.effective;
+        let baseline = self.template_manifest(&instance.template_id)?;
+        self.materialize(instance, &session, &manifest, &baseline)?;
         registry
             .sessions
             .get_mut(&instance.id)
             .context("missing session")?
             .phase = Phase::Open;
         self.save_registry(registry)?;
-        self.log(&instance.id, "open", &session.target.display().to_string())
+        self.log(&instance.id, "open", &session.target.display().to_string())?;
+        // Materialization already verified the exact contents of the restored tree.
+        Ok(self.describe(
+            registry,
+            name,
+            instance,
+            &manifest,
+            &baseline,
+            logical_size(&manifest),
+        ))
     }
     pub fn open(&self, name: &str, target: &Path) -> Result<InstanceInfo> {
         Ok(self
@@ -1231,8 +1247,7 @@ impl Engine {
         }
         let mut infos = Vec::new();
         for ((name, instance), target) in names.iter().zip(&instances).zip(targets) {
-            self.open_locked(&mut registry, instance, target)?;
-            infos.push(self.info(&registry, name, instance)?);
+            infos.push(self.open_locked(&mut registry, name, instance, target)?);
         }
         Ok(infos)
     }
@@ -1322,8 +1337,7 @@ impl Engine {
         let current = self.instance(&id)?;
         self.closable_session(&registry, &current)?;
         self.close_locked(&mut registry, &current_name, &current)?;
-        self.open_locked(&mut registry, &destination, target)?;
-        self.info(&registry, name, &destination)
+        self.open_locked(&mut registry, name, &destination, target)
     }
 
     pub fn close_many(&self, names: &[String]) -> Result<Vec<InstanceInfo>> {
@@ -1616,14 +1630,15 @@ impl Engine {
                 let action = match &session.phase {
                     Phase::Open => return Ok("already open"),
                     Phase::Opening => {
-                        let actual = tree::scan(&session.target)?;
+                        let actual = tree::scan_durable(&session.target)?;
                         let manifest = self.generation(&instance)?.effective;
                         if actual != manifest {
                             ensure!(
                                 actual.is_empty(),
                                 "partial materialization preserved; move its files to a safe location and run recover again"
                             );
-                            self.materialize(&instance, &session)?;
+                            let baseline = self.template_manifest(&instance.template_id)?;
+                            self.materialize(&instance, &session, &manifest, &baseline)?;
                         }
                         registry
                             .sessions
@@ -1816,6 +1831,18 @@ impl Engine {
         let _lock = self.lock()?;
         let registry = self.registry()?;
         self.info(&registry, name, &self.resolve_instance(&registry, name)?)
+    }
+
+    /// Look up environment requirements without loading or scanning workspace files.
+    pub fn scaffold(&self, name: &str) -> Result<Option<ScaffoldSpec>> {
+        let _lock = self.lock()?;
+        let registry = self.registry()?;
+        let instance = self.resolve_instance(&registry, name)?;
+        Ok(registry
+            .templates
+            .iter()
+            .find(|template| template.id == instance.template_id)
+            .and_then(|template| template.scaffold.clone()))
     }
 
     /// Summarize committed storage and session state without scanning every open tree.

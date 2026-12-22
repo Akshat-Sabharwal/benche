@@ -492,7 +492,7 @@ fn run() -> Result<()> {
         } => {
             let paths = opening_paths(&names, paths)?;
             for name in &names {
-                if let Some(spec) = engine.inspect(name)?.scaffold {
+                if let Some(spec) = engine.scaffold(name)? {
                     toolchain::ensure_tools(&spec, install_tools)?;
                 }
             }
@@ -541,7 +541,7 @@ fn run() -> Result<()> {
             name,
             install_tools,
         } => {
-            if let Some(spec) = engine.inspect(&name)?.scaffold {
+            if let Some(spec) = engine.scaffold(&name)? {
                 toolchain::ensure_tools(&spec, install_tools)?;
             }
             let info = output::progress("Switching workspace…", || {

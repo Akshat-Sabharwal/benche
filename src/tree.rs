@@ -32,6 +32,24 @@ pub(crate) struct Identity {
 }
 
 fn mount_id(file: &File) -> Result<u64> {
+    // Linux can retrieve the mount ID directly from the open descriptor.
+    // Older kernels expose it through fdinfo instead.
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let result = unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            stat.as_mut_ptr(),
+        )
+    };
+    if result == 0 {
+        let stat = unsafe { stat.assume_init() };
+        if stat.stx_mask & libc::STATX_MNT_ID != 0 {
+            return Ok(stat.stx_mnt_id);
+        }
+    }
     let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
     let id = info
         .lines()
@@ -180,6 +198,7 @@ fn hash_stream(mut input: impl Read, mut output: impl Write) -> Result<(String, 
 #[derive(Clone, Copy)]
 enum Scan {
     Contents,
+    DurableContents,
     Metadata,
 }
 
@@ -217,7 +236,10 @@ fn read_entry(
                 file.metadata()?.is_file(),
                 "file type changed at {relative}"
             );
-            let (hash, size) = hash_stream(file, io::sink())?;
+            let (hash, size) = hash_stream(&file, io::sink())?;
+            if matches!(scan, Scan::DurableContents) {
+                file.sync_all()?;
+            }
             Entry::File { mode, hash, size }
         }
         libc::S_IFLNK => {
@@ -274,6 +296,9 @@ fn scan_dir(
             && before.ctime_nsec() == after.ctime_nsec(),
         "directory changed while scanning: {prefix}"
     );
+    if matches!(scan, Scan::DurableContents) {
+        dir.sync_all()?;
+    }
     Ok(())
 }
 
@@ -293,6 +318,20 @@ pub(crate) fn listing(root: &Path) -> Result<Manifest> {
 
 pub(crate) fn scan(root: &Path) -> Result<Manifest> {
     scan_fd(&root_fd(root)?)
+}
+
+/// Recovery may find a complete tree whose final flushes were interrupted.
+pub(crate) fn scan_durable(root: &Path) -> Result<Manifest> {
+    let root = root_fd(root)?;
+    let mut entries = Manifest::new();
+    scan_dir(
+        &root,
+        "",
+        mount_id(&root)?,
+        &mut entries,
+        Scan::DurableContents,
+    )?;
+    Ok(entries)
 }
 
 pub(crate) fn copy_blob(
@@ -339,6 +378,7 @@ pub(crate) fn materialize(
         fs::read_dir(proc_path(&root))?.next().is_none(),
         "target directory is not empty"
     );
+    let mut pending_sync = Vec::new();
     for (relative, entry) in manifest {
         valid_relative(relative)?;
         let (parent, name) = parent_at(&root, relative, mount)?;
@@ -369,7 +409,10 @@ pub(crate) fn materialize(
                     "stored content is corrupt: {relative}"
                 );
                 output.set_permissions(fs::Permissions::from_mode(*mode))?;
-                output.sync_all()?;
+                pending_sync.push(output);
+                if pending_sync.len() == 64 {
+                    sync_files(&mut pending_sync)?;
+                }
             }
             Entry::Symlink { target } => {
                 let name = name_c(&name)?;
@@ -382,20 +425,57 @@ pub(crate) fn materialize(
             }
         }
     }
+    sync_files(&mut pending_sync)?;
     for (relative, entry) in manifest.iter().rev() {
         if let Entry::Directory { mode } = entry {
             let (parent, name) = parent_at(&root, relative, mount)?;
             let dir = open_at(&parent, &name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
             ensure!(mount_id(&dir)? == mount, "nested mount point at {relative}");
             dir.set_permissions(fs::Permissions::from_mode(*mode))?;
-            dir.sync_all()?;
+            pending_sync.push(dir);
+            if pending_sync.len() == 64 {
+                sync_files(&mut pending_sync)?;
+            }
         }
     }
+    sync_files(&mut pending_sync)?;
     root.sync_all()?;
     ensure!(
         &scan_fd(&root)? == manifest,
         "materialized tree did not match saved manifest"
     );
+    Ok(())
+}
+
+/// Flush independent files concurrently, keeping the number of open descriptors
+/// bounded. All flushes must succeed before the tree can be published.
+fn sync_files(files: &mut Vec<File>) -> Result<()> {
+    if files.len() < 8 {
+        for file in files.iter() {
+            file.sync_all()?;
+        }
+    } else {
+        std::thread::scope(|scope| -> Result<()> {
+            let workers: Vec<_> = files
+                .chunks(files.len().div_ceil(8))
+                .map(|chunk| {
+                    scope.spawn(move || -> io::Result<()> {
+                        for file in chunk {
+                            file.sync_all()?;
+                        }
+                        Ok(())
+                    })
+                })
+                .collect();
+            for worker in workers {
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("file sync worker panicked"))??;
+            }
+            Ok(())
+        })?;
+    }
+    files.clear();
     Ok(())
 }
 
@@ -417,6 +497,7 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
             "workspace changed after snapshot; preserved for recovery"
         );
     }
+    let mut pending_parent: Option<(File, Identity)> = None;
     for (relative, entry) in current.iter().rev() {
         ensure!(identity(root)? == initial, "working directory was replaced");
         let (parent, name) = parent_at(&dir, relative, mount)?;
@@ -430,7 +511,19 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
             0
         };
         let name = name_c(&name)?;
-        let permissions = parent.metadata()?.permissions();
+        let metadata = parent.metadata()?;
+        let parent_identity = Identity {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        };
+        // Flush every directory's removals together before advancing to the
+        // next parent. Use the open directory's identity in case it was moved.
+        if let Some((previous, identity)) = pending_parent.take() {
+            if identity != parent_identity {
+                previous.sync_all()?;
+            }
+        }
+        let permissions = metadata.permissions();
         let original_mode = permissions.mode();
         let needs_write = original_mode & 0o200 == 0;
         if needs_write {
@@ -444,6 +537,9 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
         if let Some(error) = unlink_error {
             return Err(error).with_context(|| format!("remove {relative}"));
         }
+        pending_parent = Some((parent, parent_identity));
+    }
+    if let Some((parent, _)) = pending_parent {
         parent.sync_all()?;
     }
     ensure!(identity(root)? == initial, "working directory was replaced");
@@ -451,5 +547,6 @@ pub(crate) fn remove_verified(root: &Path, expected: &Manifest, allow_missing: b
         fs::read_dir(proc_path(&dir))?.next().is_none(),
         "new files appeared during cleanup"
     );
+    dir.sync_all()?;
     Ok(())
 }

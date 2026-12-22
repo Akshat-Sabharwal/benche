@@ -269,7 +269,7 @@ fn execute(engine: &Engine, op: Operation) -> Result<Outcome> {
             install_tools,
         } => {
             for name in &names {
-                if let Some(spec) = engine.inspect(name)?.scaffold {
+                if let Some(spec) = engine.scaffold(name)? {
                     toolchain::ensure_tools(&spec, install_tools)?;
                 }
             }
@@ -295,7 +295,7 @@ fn execute(engine: &Engine, op: Operation) -> Result<Outcome> {
             path,
             install_tools,
         } => {
-            if let Some(spec) = engine.inspect(&name)?.scaffold {
+            if let Some(spec) = engine.scaffold(&name)? {
                 toolchain::ensure_tools(&spec, install_tools)?;
             }
             let info = engine.switch(&name, &path)?;
